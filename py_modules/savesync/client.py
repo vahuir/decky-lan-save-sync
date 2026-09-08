@@ -180,7 +180,9 @@ class SyncClient:
                 bool(self.store.get_setting("delete_extraneous", True)),
                 None,
             )
-            manifest = await asyncio.to_thread(self.provider.manifest, game_key, True)
+            # Digest is read from disk, so no provider sweep is needed here;
+            # this runs inside the sync-all loop.
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],
@@ -232,7 +234,9 @@ class SyncClient:
                         await self._raise_for_status(response)
                         payload = await response.json()
 
-            manifest = await asyncio.to_thread(self.provider.manifest, game_key, True)
+            # Digest is read from disk, so no provider sweep is needed here;
+            # this runs inside the sync-all loop.
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],

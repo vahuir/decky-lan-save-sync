@@ -41,9 +41,20 @@ class SyncEngine:
 
     # -- status ------------------------------------------------------------
 
-    async def status(self, peer: Dict[str, Any], game_key: str) -> Dict[str, Any]:
-        """Compare both sides and report what a sync would do."""
-        local_entry = await asyncio.to_thread(self.provider.get, game_key)
+    async def status(
+        self,
+        peer: Dict[str, Any],
+        game_key: str,
+        refresh: bool = True,
+    ) -> Dict[str, Any]:
+        """Compare both sides and report what a sync would do.
+
+        ``refresh`` re-enumerates this device's games first. Callers looping over
+        many games should refresh once themselves and pass ``False``: a rescan
+        re-parses shortcuts.vdf and re-runs the heuristic folder search for
+        *every* game, so doing it per game is quadratic.
+        """
+        local_entry = await asyncio.to_thread(self.provider.get, game_key, refresh)
         if local_entry is None or not local_entry.save_path:
             return {
                 "game_key": game_key,
@@ -52,7 +63,9 @@ class SyncEngine:
                 "needs_user_choice": False,
             }
 
-        local = await asyncio.to_thread(self.provider.manifest, game_key, True)
+        # The provider was refreshed just above (or deliberately not), so the
+        # manifest must not trigger another sweep of its own.
+        local = await asyncio.to_thread(self.provider.manifest, game_key, False)
         remote = await self.client.remote_manifest(peer, game_key)
 
         if remote is None:
@@ -80,13 +93,14 @@ class SyncEngine:
 
     async def status_all(self, peer: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Status for every enabled, resolved game on this device."""
+        # One sweep for the whole batch; each status() then reuses the cache.
         games = await asyncio.to_thread(self.provider.list_games, True)
         results: List[Dict[str, Any]] = []
         for entry in games:
             if not entry.enabled or not entry.is_resolved:
                 continue
             try:
-                results.append(await self.status(peer, entry.game_key))
+                results.append(await self.status(peer, entry.game_key, refresh=False))
             except (PeerUnavailable, ProtocolError) as exc:
                 results.append(
                     {
@@ -106,6 +120,7 @@ class SyncEngine:
         peer: Dict[str, Any],
         game_key: str,
         resolution: Optional[str] = None,
+        refresh: bool = True,
     ) -> Dict[str, Any]:
         """Sync one game.
 
@@ -115,7 +130,7 @@ class SyncEngine:
         """
         async with self._lock_for(game_key):
             started = time.time()
-            status = await self.status(peer, game_key)
+            status = await self.status(peer, game_key, refresh=refresh)
             state = status.get("state")
 
             if state in ("unavailable", "remote_missing", "error"):
@@ -174,7 +189,7 @@ class SyncEngine:
             if not entry.enabled or not entry.is_resolved:
                 continue
             try:
-                outcome = await self.sync_game(peer, entry.game_key)
+                outcome = await self.sync_game(peer, entry.game_key, refresh=False)
             except (PeerUnavailable, ProtocolError) as exc:
                 failures.append(
                     {"game_key": entry.game_key, "app_name": entry.app_name, "error": str(exc)}

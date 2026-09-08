@@ -307,7 +307,9 @@ class SyncServer:
                 None,
             )
 
-            manifest = await asyncio.to_thread(self.provider.manifest, game_key, True)
+            # Digest is read from disk, so no provider sweep is needed here;
+            # this runs inside the sync-all loop.
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],

@@ -33,8 +33,14 @@ class StubProvider:
         self.store = store
         self.save_root = Path(save_root)
         self._games = games  # {game_key: app_name}
+        # Counts only forced re-enumerations: the real GameProvider serves
+        # refresh=False from a cache, so those are cheap. A refresh re-parses
+        # shortcuts.vdf and re-runs the heuristic folder search for every game.
+        self.sweeps = 0
 
     def list_games(self, refresh=False):
+        if refresh:
+            self.sweeps += 1
         entries = []
         for game_key, app_name in self._games.items():
             path = self.save_root / game_key
@@ -55,13 +61,17 @@ class StubProvider:
         return entries
 
     def get(self, game_key, refresh=False):
-        return next((g for g in self.list_games() if g.game_key == game_key), None)
+        # Forwards refresh exactly like the real GameProvider, so the sweep
+        # counter reflects what would actually happen on a device.
+        return next(
+            (g for g in self.list_games(refresh) if g.game_key == game_key), None
+        )
 
     def excludes_for(self, game_key):
         return DEFAULT_EXCLUDES
 
     def manifest(self, game_key, refresh=False):
-        entry = self.get(game_key)
+        entry = self.get(game_key, refresh)
         if entry is None:
             return mf.Manifest()
         return build_manifest(Path(entry.save_path))
@@ -317,6 +327,43 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.deck.provider._games = {"balatro": "Balatro"}  # deck lacks dead-cells
         status = await self.pc.engine.status(peer, "dead-cells")
         self.assertEqual(status["state"], "remote_missing")
+
+    async def test_status_all_sweeps_the_game_list_once(self):
+        """status_all must not re-enumerate games once per game.
+
+        A sweep re-parses shortcuts.vdf and re-runs the heuristic folder search
+        for every game, so doing it per game is quadratic on a real device.
+        """
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        self.pc.write_save("balatro", "s.dat", "x")
+        self.pc.write_save("dead-cells", "s.dat", "y")
+
+        self.pc.provider.sweeps = 0
+        statuses = await self.pc.engine.status_all(peer)
+
+        self.assertEqual(len(statuses), len(self.GAMES))
+        self.assertLessEqual(
+            self.pc.provider.sweeps,
+            2,
+            f"status_all swept the game list {self.pc.provider.sweeps} times for "
+            f"{len(self.GAMES)} games; it should sweep once",
+        )
+
+    async def test_sync_all_sweeps_the_game_list_once(self):
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        self.pc.write_save("balatro", "s.dat", "x")
+        self.pc.write_save("dead-cells", "s.dat", "y")
+
+        self.pc.provider.sweeps = 0
+        await self.pc.engine.sync_all(peer)
+
+        self.assertLessEqual(
+            self.pc.provider.sweeps,
+            2,
+            f"sync_all swept the game list {self.pc.provider.sweeps} times",
+        )
 
     async def test_unpair_removes_access(self):
         await self._pair()
