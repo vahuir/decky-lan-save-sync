@@ -1,0 +1,261 @@
+"""The Windows companion application.
+
+Runs two servers:
+
+* the **sync server** on all interfaces, speaking the same authenticated
+  protocol as the Decky plugin, and
+* a **local control UI** bound to 127.0.0.1 only, which the tray icon opens in
+  the browser. Keeping them apart means the friendly, unauthenticated UI is
+  never reachable from the network.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import webbrowser
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from aiohttp import web
+
+from savesync.archive import list_backups
+from savesync.client import SyncClient
+from savesync.discovery import DiscoveryService
+from savesync.gamedb import GameDB
+from savesync.pairing import PairingManager
+from savesync.protocol import PeerUnavailable, ProtocolError
+from savesync.provider import GameProvider
+from savesync.server import SyncServer
+from savesync.state import DEFAULT_PORT, Store
+from savesync.syncengine import SyncEngine
+from savesync.util import slugify
+from savesync.version import VERSION
+
+from .paths_win import bundled, log_file, runtime_dir, state_file
+
+UI_PORT = 42139
+LOG = logging.getLogger("savesync")
+
+
+def configure_logging(verbose: bool = False) -> None:
+    handlers: List[logging.Handler] = [logging.FileHandler(log_file(), encoding="utf-8")]
+    if sys.stdout is not None:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(message)s",
+        handlers=handlers,
+        force=True,
+    )
+
+
+class SaveSyncApp:
+    def __init__(self) -> None:
+        self.store = Store(state_file(), platform_name="windows")
+        self.db = GameDB.load(bundled("data/gamedb.json"))
+        self.provider = GameProvider(self.store, self.db, logger=LOG.info)
+        self.pairing = PairingManager()
+        self.runtime = runtime_dir()
+
+        self.server = SyncServer(
+            self.store, self.provider, self.pairing, self.runtime, logger=LOG.info
+        )
+        self.client = SyncClient(self.store, self.provider, self.runtime, logger=LOG.info)
+        self.engine = SyncEngine(self.store, self.provider, self.client, logger=LOG.info)
+        self.discovery: Optional[DiscoveryService] = None
+
+        self._ui_runner: Optional[web.AppRunner] = None
+        self.ui_port = UI_PORT
+        self._stopping = asyncio.Event()
+
+    # -- lifecycle ---------------------------------------------------------
+
+    async def start(self) -> None:
+        LOG.info("Local Saves Sync (Windows) %s starting", VERSION)
+        LOG.info("%d games in the save database", len(self.db))
+
+        port = await self.server.start(int(self.store.get_setting("port", DEFAULT_PORT)))
+        if port != int(self.store.get_setting("port", DEFAULT_PORT)):
+            self.store.set_setting("port", port)
+
+        if self.store.get_setting("discovery_enabled", True):
+            self.discovery = DiscoveryService(
+                device_id=self.store.device_id,
+                device_name=self.store.device_name,
+                platform="windows",
+                api_port=self.server.port,
+                version=VERSION,
+                logger=LOG.info,
+            )
+            await self.discovery.start()
+
+        await self._start_ui()
+        LOG.info("ready - sync on port %d, interface at http://127.0.0.1:%d",
+                 self.server.port, self.ui_port)
+
+    async def stop(self) -> None:
+        LOG.info("shutting down")
+        if self.discovery:
+            await self.discovery.stop()
+        await self.server.stop()
+        if self._ui_runner:
+            await self._ui_runner.cleanup()
+        self._stopping.set()
+
+    async def run_forever(self) -> None:
+        await self.start()
+        await self._stopping.wait()
+
+    def open_ui(self) -> None:
+        webbrowser.open(f"http://127.0.0.1:{self.ui_port}/")
+
+    # -- local control UI --------------------------------------------------
+
+    async def _start_ui(self) -> None:
+        app = web.Application()
+        app.router.add_get("/", self._ui_index)
+        app.router.add_get("/api/status", self._ui_status)
+        app.router.add_get("/api/games", self._ui_games)
+        app.router.add_post("/api/pair", self._ui_pair)
+        app.router.add_post("/api/pairing-code", self._ui_pairing_code)
+        app.router.add_post("/api/unpair", self._ui_unpair)
+        app.router.add_post("/api/sync", self._ui_sync)
+        app.router.add_post("/api/sync-all", self._ui_sync_all)
+        app.router.add_post("/api/settings", self._ui_settings)
+        app.router.add_get("/api/sync-status", self._ui_sync_status)
+        app.router.add_get("/api/backups", self._ui_backups)
+        app.router.add_post("/api/quit", self._ui_quit)
+
+        self._ui_runner = web.AppRunner(app, access_log=None)
+        await self._ui_runner.setup()
+        # Bound to loopback deliberately: this API has no authentication.
+        site = web.TCPSite(self._ui_runner, "127.0.0.1", UI_PORT, reuse_address=True)
+        try:
+            await site.start()
+        except OSError:
+            site = web.TCPSite(self._ui_runner, "127.0.0.1", 0, reuse_address=True)
+            await site.start()
+            self.ui_port = site._server.sockets[0].getsockname()[1]
+
+    async def _ui_index(self, request: web.Request) -> web.Response:
+        html = bundled("windows/savesync_win/webui/index.html")
+        return web.Response(text=html.read_text(encoding="utf-8"), content_type="text/html")
+
+    def _live_peer(self, device_id: str) -> Dict[str, Any]:
+        peer = self.store.get_peer(device_id)
+        if peer is None:
+            raise ProtocolError("that device is not paired")
+        if self.discovery:
+            seen = self.discovery.get(device_id)
+            if seen:
+                peer["address"], peer["port"] = seen.address, seen.port
+        if not peer.get("address"):
+            raise PeerUnavailable(f"{peer.get('name', 'That device')} is not on the network")
+        return peer
+
+    async def _ui_status(self, request: web.Request) -> web.Response:
+        discovered = []
+        if self.discovery:
+            paired = set(self.store.peers)
+            for peer in self.discovery.peers():
+                payload = peer.to_dict()
+                payload["is_paired"] = peer.device_id in paired
+                discovered.append(payload)
+        session = self.pairing.session
+        return web.json_response(
+            {
+                "version": VERSION,
+                "device_id": self.store.device_id,
+                "device_name": self.store.device_name,
+                "platform": "windows",
+                "port": self.server.port,
+                "settings": self.store.settings,
+                "peers": [
+                    {k: v for k, v in peer.items() if k != "token"}
+                    for peer in self.store.peers.values()
+                ],
+                "discovered": discovered,
+                "pairing": session.to_dict() if session else None,
+                "database_size": len(self.db),
+            }
+        )
+
+    async def _ui_games(self, request: web.Request) -> web.Response:
+        refresh = request.query.get("refresh") == "1"
+        games = await asyncio.to_thread(self.provider.list_games, refresh)
+        return web.json_response({"games": [g.to_dict() for g in games]})
+
+    async def _ui_pairing_code(self, request: web.Request) -> web.Response:
+        session = self.pairing.start()
+        return web.json_response({"pairing": session.to_dict(), "port": self.server.port})
+
+    async def _ui_pair(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            peer = await self.client.pair(
+                str(body["address"]), int(body["port"]), str(body["code"])
+            )
+            return web.json_response(
+                {"ok": True, "peer": {k: v for k, v in peer.items() if k != "token"}}
+            )
+        except (PeerUnavailable, ProtocolError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def _ui_unpair(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        peer = self.store.get_peer(str(body["device_id"]))
+        if peer is None:
+            return web.json_response({"ok": False, "error": "not paired"}, status=404)
+        if self.discovery:
+            seen = self.discovery.get(peer["device_id"])
+            if seen:
+                peer["address"], peer["port"] = seen.address, seen.port
+        await self.client.unpair(peer)
+        return web.json_response({"ok": True})
+
+    async def _ui_sync_status(self, request: web.Request) -> web.Response:
+        try:
+            peer = self._live_peer(request.query["device_id"])
+            return web.json_response({"ok": True, "statuses": await self.engine.status_all(peer)})
+        except (PeerUnavailable, ProtocolError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def _ui_sync(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            peer = self._live_peer(str(body["device_id"]))
+            result = await self.engine.sync_game(
+                peer, str(body["game_key"]), str(body.get("resolution") or "") or None
+            )
+            return web.json_response({"ok": True, "result": result})
+        except (PeerUnavailable, ProtocolError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def _ui_sync_all(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            peer = self._live_peer(str(body["device_id"]))
+            return web.json_response({"ok": True, "summary": await self.engine.sync_all(peer)})
+        except (PeerUnavailable, ProtocolError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def _ui_settings(self, request: web.Request) -> web.Response:
+        body = await request.json()
+        if "device_name" in body:
+            self.store.device_name = str(body.pop("device_name"))
+            if self.discovery:
+                self.discovery.device_name = self.store.device_name
+                self.discovery.send()
+        if body:
+            self.store.update_settings(body)
+        return web.json_response({"ok": True, "settings": self.store.settings})
+
+    async def _ui_backups(self, request: web.Request) -> web.Response:
+        game_key = slugify(request.query.get("game_key", ""))
+        return web.json_response({"backups": list_backups(self.runtime / "backups", game_key)})
+
+    async def _ui_quit(self, request: web.Request) -> web.Response:
+        asyncio.create_task(self.stop())
+        return web.json_response({"ok": True})

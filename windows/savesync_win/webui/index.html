@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Local Saves Sync</title>
+<style>
+  :root {
+    --bg: #12151b; --panel: #1a1f27; --panel-2: #212836; --line: #2c3442;
+    --text: #e6edf3; --muted: #8b97a8; --accent: #4a9ad4; --ok: #4c9e57;
+    --warn: #d9a441; --err: #c75450; --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 16px 24px;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .dot.off { background: var(--muted); }
+  main { max-width: 900px; margin: 0 auto; padding: 24px; }
+  section { margin-bottom: 28px; }
+  h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--muted); margin: 0 0 10px; font-weight: 600;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); overflow: hidden;
+  }
+  .row {
+    display: flex; align-items: center; gap: 14px; padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .row:last-child { border-bottom: none; }
+  .row.clickable { cursor: pointer; }
+  .row.clickable:hover { background: var(--panel-2); }
+  .row.selected { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
+  .grow { flex: 1; min-width: 0; }
+  .title { font-weight: 500; }
+  .sub { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .empty { padding: 20px 16px; color: var(--muted); font-size: 13px; }
+  button {
+    font: inherit; color: var(--text); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px;
+    cursor: pointer; white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: #2b3444; border-color: #3a465a; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #06121c; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #5aa8e0; }
+  button.danger { color: var(--err); }
+  .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); }
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+  dialog {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 22px; max-width: 560px; width: calc(100% - 40px);
+  }
+  dialog::backdrop { background: rgba(0,0,0,.65); }
+  dialog h3 { margin: 0 0 6px; font-size: 16px; }
+  .code {
+    font-family: Consolas, monospace; font-size: 42px; letter-spacing: .3em;
+    text-align: center; padding: 18px; background: var(--panel-2);
+    border-radius: var(--radius); margin: 16px 0;
+  }
+  input[type=text], input[type=number] {
+    font: inherit; background: var(--panel-2); border: 1px solid var(--line);
+    border-radius: 6px; padding: 9px 12px; color: var(--text); width: 100%;
+  }
+  .sides { display: flex; gap: 12px; margin: 16px 0; }
+  .side { flex: 1; padding: 14px; border-radius: var(--radius);
+          background: var(--panel-2); border: 2px solid transparent; }
+  .side.newer { border-color: var(--ok); }
+  .side h4 { margin: 0 0 2px; font-size: 14px; }
+  label.check { display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+                border-bottom: 1px solid var(--line); cursor: pointer; }
+  label.check:last-child { border-bottom: none; }
+  label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+  #toast {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px 18px; opacity: 0; transition: opacity .25s; pointer-events: none;
+    max-width: 90%; z-index: 100;
+  }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="hdr-dot"></span>
+  <h1 id="hdr-name">Local Saves Sync</h1>
+  <span class="spacer"></span>
+  <span class="pill" id="hdr-meta"></span>
+  <button id="btn-quit">Quit</button>
+</header>
+
+<main>
+  <section>
+    <h2>Paired devices</h2>
+    <div class="card" id="peers"></div>
+    <div class="actions">
+      <button id="btn-show-code">Show pairing code</button>
+      <button id="btn-refresh-peers">Search network</button>
+    </div>
+  </section>
+
+  <section id="sec-discovered">
+    <h2>Found on your network</h2>
+    <div class="card" id="discovered"></div>
+  </section>
+
+  <section>
+    <h2>Games</h2>
+    <div class="toolbar">
+      <button class="primary" id="btn-sync-all">Sync everything</button>
+      <button id="btn-rescan">Rescan games</button>
+      <span class="sub" id="games-meta"></span>
+    </div>
+    <div class="card" id="games"></div>
+  </section>
+
+  <section>
+    <h2>Settings</h2>
+    <div class="card" id="settings"></div>
+  </section>
+</main>
+
+<dialog id="dlg"></dialog>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let STATE = { status: null, games: [], statuses: {}, activePeer: "" };
+
+const api = {
+  async get(path) { const r = await fetch(path); return r.json(); },
+  async post(path, body) {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    return r.json();
+  },
+};
+
+function toast(message) {
+  const el = $("toast");
+  el.textContent = message;
+  el.classList.add("show");
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function humanSize(bytes) {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  return (unit === 0 ? value : value.toFixed(1)) + " " + units[unit];
+}
+
+function relTime(epoch) {
+  if (!epoch) return "never";
+  const s = Math.floor(Date.now() / 1000 - epoch);
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+
+const STATE_STYLE = {
+  in_sync:        ["Up to date",           "var(--ok)"],
+  upload:         ["Ready to upload",      "var(--accent)"],
+  local_only:     ["Ready to upload",      "var(--accent)"],
+  download:       ["Ready to download",    "var(--accent)"],
+  remote_only:    ["Ready to download",    "var(--accent)"],
+  conflict:       ["Conflict",             "var(--warn)"],
+  empty:          ["No save data",         "var(--muted)"],
+  remote_missing: ["Not on other device",  "var(--muted)"],
+  unavailable:    ["No save folder",       "var(--muted)"],
+  error:          ["Error",                "var(--err)"],
+};
+
+function escapeHtml(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// ---------- rendering ----------
+
+function renderHeader() {
+  const s = STATE.status;
+  $("hdr-name").textContent = s.device_name;
+  $("hdr-meta").textContent = `v${s.version} · port ${s.port} · ${s.database_size} games known`;
+}
+
+function renderPeers() {
+  const s = STATE.status;
+  const box = $("peers");
+  if (!s.peers.length) {
+    box.innerHTML = `<div class="empty">No paired devices yet. Open Local Saves Sync
+      on your Steam Deck, tap "Show pairing code for this device", then pair it below.</div>`;
+    return;
+  }
+  box.innerHTML = s.peers.map((peer) => {
+    const live = s.discovered.find((d) => d.device_id === peer.device_id);
+    const online = Boolean(live);
+    const selected = peer.device_id === STATE.activePeer;
+    return `<div class="row clickable ${selected ? "selected" : ""}" data-peer="${peer.device_id}">
+      <span class="dot ${online ? "" : "off"}"></span>
+      <div class="grow">
+        <div class="title">${escapeHtml(peer.name)}</div>
+        <div class="sub">${online
+          ? `Online · ${escapeHtml(live.address)}:${live.port}`
+          : `Offline · last seen ${relTime(peer.last_seen)}`}</div>
+      </div>
+      <button class="danger" data-unpair="${peer.device_id}">Unpair</button>
+    </div>`;
+  }).join("");
+}
+
+function renderDiscovered() {
+  const s = STATE.status;
+  const list = s.discovered.filter((d) => !d.is_paired);
+  $("sec-discovered").style.display = list.length ? "" : "none";
+  $("discovered").innerHTML = list.map((d) => `
+    <div class="row">
+      <div class="grow">
+        <div class="title">${escapeHtml(d.device_name)}</div>
+        <div class="sub">${escapeHtml(d.address)}:${d.port} · ${escapeHtml(d.platform)}</div>
+      </div>
+      <button class="primary" data-pair="${d.device_id}">Pair</button>
+    </div>`).join("");
+}
+
+function renderGames() {
+  const box = $("games");
+  const resolved = STATE.games.filter((g) => g.is_resolved);
+  const unresolved = STATE.games.filter((g) => !g.is_resolved);
+  $("games-meta").textContent =
+    `${resolved.length} syncable` + (unresolved.length ? ` · ${unresolved.length} without a save folder` : "");
+
+  if (!STATE.games.length) {
+    box.innerHTML = `<div class="empty">No non-Steam shortcuts found in Steam.
+      Add a game to Steam as a non-Steam game, then rescan.</div>`;
+    return;
+  }
+
+  const rows = resolved.map((g) => {
+    const st = STATE.statuses[g.game_key];
+    const [label, color] = st ? (STATE_STYLE[st.state] || STATE_STYLE.error) : ["", ""];
+    return `<div class="row">
+      <div class="grow">
+        <div class="title">${escapeHtml(g.app_name)}</div>
+        <div class="sub">${st ? escapeHtml(st.reason)
+          : `${g.file_count} files · ${humanSize(g.total_size)} · changed ${relTime(g.newest_mtime)}`}</div>
+      </div>
+      ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
+      <button data-sync="${g.game_key}" ${STATE.activePeer ? "" : "disabled"}>Sync</button>
+    </div>`;
+  });
+
+  const extra = unresolved.map((g) => `
+    <div class="row">
+      <div class="grow">
+        <div class="title">${escapeHtml(g.app_name)}</div>
+        <div class="sub">No save folder found for this game.</div>
+      </div>
+      <span class="pill" style="color:var(--muted)">Skipped</span>
+    </div>`);
+
+  box.innerHTML = rows.concat(extra).join("");
+}
+
+function renderSettings() {
+  const s = STATE.status.settings;
+  const check = (key, label, help) => `
+    <label class="check">
+      <input type="checkbox" data-setting="${key}" ${s[key] ? "checked" : ""}>
+      <span class="grow"><span class="title">${label}</span><br><span class="sub">${help}</span></span>
+    </label>`;
+  $("settings").innerHTML =
+    check("auto_sync_on_game_close", "Sync when a game closes", "Uploads your save as soon as you quit.") +
+    check("auto_sync_on_game_launch", "Sync when a game launches", "Pulls the newest save before you play.") +
+    check("discovery_enabled", "Discoverable on this network", "Lets your handheld find this PC.") +
+    check("delete_extraneous", "Mirror deletions", "Remove local files that no longer exist on the other device.") +
+    `<div class="row">
+       <div class="grow"><span class="title">This PC's name</span><br>
+         <span class="sub">Shown on your handheld when pairing.</span></div>
+       <input type="text" id="device-name" value="${escapeHtml(STATE.status.device_name)}" style="max-width:220px">
+       <button id="btn-save-name">Save</button>
+     </div>`;
+}
+
+function render() {
+  if (!STATE.status) return;
+  renderHeader(); renderPeers(); renderDiscovered(); renderGames(); renderSettings();
+}
+
+// ---------- data ----------
+
+async function loadStatus() {
+  STATE.status = await api.get("/api/status");
+  if (!STATE.activePeer || !STATE.status.peers.some((p) => p.device_id === STATE.activePeer)) {
+    const online = STATE.status.peers.find((p) =>
+      STATE.status.discovered.some((d) => d.device_id === p.device_id));
+    STATE.activePeer = (online || STATE.status.peers[0] || {}).device_id || "";
+  }
+  render();
+}
+
+async function loadGames(refresh) {
+  const res = await api.get("/api/games" + (refresh ? "?refresh=1" : ""));
+  STATE.games = res.games || [];
+  render();
+}
+
+async function loadSyncStatus() {
+  if (!STATE.activePeer) { STATE.statuses = {}; render(); return; }
+  const res = await api.get("/api/sync-status?device_id=" + encodeURIComponent(STATE.activePeer));
+  STATE.statuses = {};
+  if (res.ok) for (const s of res.statuses) STATE.statuses[s.game_key] = s;
+  render();
+}
+
+// ---------- dialogs ----------
+
+function showDialog(html) {
+  const dlg = $("dlg");
+  dlg.innerHTML = html;
+  dlg.showModal();
+  return dlg;
+}
+
+async function showPairingCode() {
+  const res = await api.post("/api/pairing-code");
+  const dlg = showDialog(`
+    <h3>Pair a handheld</h3>
+    <div class="sub">On your Steam Deck, open Local Saves Sync, choose this PC under
+      "Pair a new device", and enter this code.</div>
+    <div class="code">${res.pairing.code}</div>
+    <div class="sub" id="countdown">Expires in ${res.pairing.seconds_remaining}s</div>
+    <div class="actions"><button id="dlg-close">Close</button></div>`);
+  let left = res.pairing.seconds_remaining;
+  const timer = setInterval(() => {
+    left -= 1;
+    const el = $("countdown");
+    if (el) el.textContent = `Expires in ${Math.max(0, left)}s`;
+    if (left <= 0) { clearInterval(timer); dlg.close(); }
+  }, 1000);
+  $("dlg-close").onclick = () => { clearInterval(timer); dlg.close(); };
+}
+
+function promptPair(device) {
+  const dlg = showDialog(`
+    <h3>Pair with ${escapeHtml(device.device_name)}</h3>
+    <div class="sub">Enter the 6-digit code shown in Local Saves Sync on that device.</div>
+    <div style="margin:16px 0"><input type="text" id="pair-code" maxlength="6"
+      inputmode="numeric" placeholder="000000" style="text-align:center;
+      font-size:28px; letter-spacing:.3em; font-family:Consolas,monospace"></div>
+    <div class="actions">
+      <button class="primary" id="pair-go">Pair</button>
+      <button id="pair-cancel">Cancel</button>
+    </div>`);
+  const input = $("pair-code");
+  input.focus();
+  input.oninput = () => { input.value = input.value.replace(/\D/g, "").slice(0, 6); };
+  $("pair-cancel").onclick = () => dlg.close();
+  $("pair-go").onclick = async () => {
+    const res = await api.post("/api/pair", {
+      address: device.address, port: device.port, code: input.value,
+    });
+    dlg.close();
+    toast(res.ok ? `Paired with ${device.device_name}.` : res.error);
+    await loadStatus();
+    await loadSyncStatus();
+  };
+}
+
+function promptConflict(game, status) {
+  const local = `<div class="side ${status.newer_side === "local" ? "newer" : ""}">
+      <h4>${escapeHtml(STATE.status.device_name)}</h4>
+      <div class="sub">This PC</div>
+      <div class="sub" style="margin-top:8px">Modified ${relTime(status.local_newest)}<br>
+        ${status.local_files} files · ${humanSize(status.local_size)}</div>
+      <div class="actions"><button data-keep="local">Use this save</button></div>
+    </div>`;
+  const remote = `<div class="side ${status.newer_side === "remote" ? "newer" : ""}">
+      <h4>${escapeHtml(status.peer_name || "Other device")}</h4>
+      <div class="sub">Handheld</div>
+      <div class="sub" style="margin-top:8px">Modified ${relTime(status.remote_newest)}<br>
+        ${status.remote_files} files · ${humanSize(status.remote_size)}</div>
+      <div class="actions"><button data-keep="remote">Use this save</button></div>
+    </div>`;
+  const dlg = showDialog(`
+    <h3>Save conflict: ${escapeHtml(game.app_name)}</h3>
+    <div class="sub">Both devices changed this save since they last synced. Choose which
+      one to keep — the other is backed up first, so this can be undone.</div>
+    <div class="sides">${local}${remote}</div>
+    <div class="actions"><button id="conflict-later">Decide later</button></div>`);
+  $("conflict-later").onclick = () => dlg.close();
+  dlg.querySelectorAll("[data-keep]").forEach((btn) => {
+    btn.onclick = async () => { dlg.close(); await syncGame(game.game_key, btn.dataset.keep); };
+  });
+}
+
+// ---------- actions ----------
+
+async function syncGame(gameKey, resolution) {
+  const game = STATE.games.find((g) => g.game_key === gameKey);
+  if (!STATE.activePeer) { toast("Select a paired device first."); return; }
+  toast(`Syncing ${game.app_name}…`);
+  const res = await api.post("/api/sync", {
+    device_id: STATE.activePeer, game_key: gameKey, resolution: resolution || "",
+  });
+  if (!res.ok) { toast(res.error); return; }
+  const result = res.result;
+  if (result.needs_user_choice && !result.ok) { promptConflict(game, result); return; }
+  if (result.action === "none") toast(`${game.app_name} is already up to date.`);
+  else toast(`${result.action === "upload" ? "Uploaded" : "Downloaded"} ${game.app_name}.`);
+  await loadSyncStatus();
+}
+
+async function syncAll() {
+  if (!STATE.activePeer) { toast("Pair a device first."); return; }
+  toast("Syncing everything…");
+  const res = await api.post("/api/sync-all", { device_id: STATE.activePeer });
+  if (!res.ok) { toast(res.error); return; }
+  const { synced, conflicts, failures } = res.summary;
+  toast(`${synced.length} synced`
+    + (conflicts.length ? `, ${conflicts.length} need a choice` : "")
+    + (failures.length ? `, ${failures.length} failed` : ""));
+  await loadSyncStatus();
+}
+
+// ---------- wiring ----------
+
+document.addEventListener("click", async (event) => {
+  const target = event.target;
+  const peerRow = target.closest("[data-peer]");
+  if (peerRow && !target.dataset.unpair) {
+    STATE.activePeer = peerRow.dataset.peer;
+    render();
+    await loadSyncStatus();
+    return;
+  }
+  if (target.dataset.unpair) {
+    event.stopPropagation();
+    await api.post("/api/unpair", { device_id: target.dataset.unpair });
+    toast("Device unpaired.");
+    await loadStatus();
+    return;
+  }
+  if (target.dataset.pair) {
+    const device = STATE.status.discovered.find((d) => d.device_id === target.dataset.pair);
+    if (device) promptPair(device);
+    return;
+  }
+  if (target.dataset.sync) { await syncGame(target.dataset.sync); return; }
+});
+
+document.addEventListener("change", async (event) => {
+  const key = event.target.dataset?.setting;
+  if (!key) return;
+  await api.post("/api/settings", { [key]: event.target.checked });
+  await loadStatus();
+  toast("Setting saved.");
+});
+
+$("btn-show-code").onclick = showPairingCode;
+$("btn-refresh-peers").onclick = async () => { await loadStatus(); toast("Searching…"); };
+$("btn-rescan").onclick = async () => { await loadGames(true); toast("Games rescanned."); };
+$("btn-sync-all").onclick = syncAll;
+$("btn-quit").onclick = async () => {
+  await api.post("/api/quit");
+  document.body.innerHTML = "<main><p>Local Saves Sync has stopped. You can close this tab.</p></main>";
+};
+
+document.addEventListener("click", (event) => {
+  if (event.target.id === "btn-save-name") {
+    api.post("/api/settings", { device_name: $("device-name").value })
+      .then(loadStatus).then(() => toast("Name saved."));
+  }
+});
+
+(async function init() {
+  await loadStatus();
+  await loadGames(false);
+  await loadSyncStatus();
+  setInterval(loadStatus, 5000);
+})();
+</script>
+</body>
+</html>

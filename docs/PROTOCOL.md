@@ -1,0 +1,111 @@
+# Wire protocol
+
+Version 1. Both devices run an identical server and client, so either side can
+initiate. A mismatch in `protocol` causes the client to refuse rather than risk
+misreading a save.
+
+## Discovery — UDP 42138
+
+Every device multicasts a JSON announcement to `239.255.42.99:42138` every 4
+seconds, and to each interface's directed broadcast address as a fallback (some
+Wi-Fi drivers and routers drop multicast).
+
+```json
+{
+  "magic": "savesync/1",
+  "type": "announce",
+  "device_id": "…",
+  "device_name": "Steam Deck",
+  "platform": "linux",
+  "port": 42137,
+  "version": "0.1.0",
+  "protocol": 1
+}
+```
+
+`type` is `announce`, `query` (asks everyone to announce immediately; receivers
+also reply directly to the sender) or `goodbye` (sent on shutdown). Peers are
+forgotten after 20 seconds without a sighting.
+
+Announcements contain no secrets — being discovered grants nothing. Everything
+that touches saves requires a token from pairing.
+
+## Pairing
+
+1. Device A opens a pairing window and displays a 6-digit code, valid for 180
+   seconds and burned after 5 failed attempts.
+2. Device B posts the code to A.
+3. A generates a 32-byte token, stores it against B's device id, and returns it
+   along with its own identity. Both sides now hold the same token.
+
+Codes are compared with `secrets.compare_digest`, and a rejected attempt is
+delayed by a second before answering.
+
+## HTTP API — TCP 42137
+
+All endpoints except `/info` and `/pair` require `Authorization: Bearer <token>`.
+Tokens are per-peer, so unpairing one device does not affect the others.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET`  | `/api/v1/info` | Handshake: identity, version, protocol. Unauthenticated. |
+| `POST` | `/api/v1/pair` | Submit a pairing code, receive a token. Unauthenticated. |
+| `POST` | `/api/v1/unpair` | Forget the calling device. |
+| `GET`  | `/api/v1/games` | Games this device can sync, with resolved save folders. |
+| `GET`  | `/api/v1/games/{key}/manifest` | Hash manifest of one save folder. |
+| `GET`  | `/api/v1/games/{key}/archive` | Stream the save folder as `.tar.gz`. |
+| `POST` | `/api/v1/games/{key}/archive` | Upload a `.tar.gz` and apply it here. |
+
+`{key}` is the slugified game name — the same shortcut name on both devices
+produces the same key, which is how the two sides match a game up.
+
+## Manifests
+
+```json
+{
+  "files": { "profiles/slot1.sav": { "size": 4096, "mtime": 1757280000.0, "sha256": "…" } },
+  "digest": "…",
+  "file_count": 1,
+  "total_size": 4096,
+  "newest_mtime": 1757280000.0
+}
+```
+
+`digest` hashes the sorted `(relative path, sha256)` pairs. It deliberately
+excludes mtimes: transferring a save changes timestamps on the receiving side,
+and that must not read as a modification on the next comparison.
+
+## Sync decision
+
+Given the local manifest, the remote manifest and the digest recorded at the
+last successful sync (the common ancestor):
+
+| Condition | State |
+|-----------|-------|
+| both empty | `empty` |
+| digests equal | `in_sync` |
+| local empty | `remote_only` |
+| remote empty | `local_only` |
+| no ancestor, both populated | `conflict` |
+| only local differs from ancestor | `upload` |
+| only remote differs from ancestor | `download` |
+| both differ from ancestor | `conflict` |
+
+A `conflict` writes nothing. The user resolves it by choosing a side, which
+re-runs the sync as a forced `upload` or `download`.
+
+## Applying an archive
+
+Received archives are treated as untrusted:
+
+1. Unpacked to a staging directory beside the target, never over it.
+2. Every member validated before a byte is written — no absolute paths, no `..`,
+   no symlinks or hard links, no device nodes, nothing resolving outside the
+   destination. Where the interpreter supports it, tarfile's own `data` filter
+   is applied as well.
+3. The current save folder is archived to `backups/<game>/<timestamp>.tar.gz`.
+4. Files are moved into place; files absent from the archive are removed if
+   *Mirror deletions* is on.
+5. The resulting manifest digest is recorded as the new common ancestor.
+
+A rejected archive leaves the live save exactly as it was.

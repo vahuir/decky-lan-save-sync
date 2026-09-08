@@ -1,0 +1,81 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for the Local Saves Sync Windows companion.
+
+Builds a single self-contained SaveSync.exe. The shared ``savesync`` package is
+pulled straight out of ``py_modules`` so the executable and the Decky plugin are
+built from the identical source.
+
+    pyinstaller windows/SaveSync.spec --noconfirm
+"""
+
+import os
+import sys
+from pathlib import Path
+
+# SPECPATH is provided by PyInstaller and points at this file's directory.
+REPO_ROOT = Path(SPECPATH).resolve().parent
+PY_MODULES = REPO_ROOT / "py_modules"
+
+# Data files keep the same relative layout the source tree uses, so
+# savesync_win.paths_win.bundled() resolves them identically frozen or not.
+datas = [
+    (str(REPO_ROOT / "data" / "gamedb.json"), "data"),
+    (str(REPO_ROOT / "windows" / "savesync_win" / "webui" / "index.html"),
+     os.path.join("windows", "savesync_win", "webui")),
+]
+
+hiddenimports = [
+    "savesync",
+    "savesync.archive",
+    "savesync.client",
+    "savesync.discovery",
+    "savesync.gamedb",
+    "savesync.manifest",
+    "savesync.pairing",
+    "savesync.paths",
+    "savesync.protocol",
+    "savesync.provider",
+    "savesync.server",
+    "savesync.shortcuts",
+    "savesync.state",
+    "savesync.syncengine",
+    "savesync.util",
+    "savesync.vdf",
+    "savesync.version",
+]
+
+a = Analysis(
+    [str(REPO_ROOT / "windows" / "savesync_win" / "__main__.py")],
+    pathex=[str(PY_MODULES), str(REPO_ROOT / "windows")],
+    binaries=[],
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    runtime_hooks=[],
+    # Trim the GUI toolkits we never touch; the interface is served in a browser.
+    excludes=["tkinter", "unittest", "pydoc_data", "test", "matplotlib", "numpy"],
+    noarchive=False,
+)
+
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.datas,
+    [],
+    name="SaveSync",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=False,
+    runtime_tmpdir=None,
+    # Windowed: no console flashes up when launched from Explorer. Use
+    # "SaveSync.exe --console" from a terminal for logs, or read savesync.log.
+    console=False,
+    disable_windowed_traceback=False,
+    icon=str(REPO_ROOT / "assets" / "savesync.ico")
+    if (REPO_ROOT / "assets" / "savesync.ico").is_file()
+    else None,
+)

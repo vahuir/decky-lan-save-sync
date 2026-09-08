@@ -1,0 +1,5 @@
+# Runtime dependencies for the Windows companion.
+aiohttp>=3.9,<4
+# Optional: the tray icon degrades gracefully when these are missing.
+pystray>=0.19
+Pillow>=10.0

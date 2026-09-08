@@ -1,0 +1,161 @@
+# Local Saves Sync
+
+Sync the save files of **non-Steam games** between a SteamOS/Linux handheld and
+a Windows PC, over your local network.
+
+Steam Cloud already does this for Steam games. It does nothing for the Epic, GOG,
+itch.io and emulator titles you added to Steam as non-Steam shortcuts — those
+saves stay on whichever device you happened to play on. This project fills that
+gap, and tries to feel like Steam Cloud while doing it: pair once, then your
+saves follow you between the couch and the desk, with a conflict dialog when
+both sides changed.
+
+```
+┌──────────────────────────┐          same LAN          ┌──────────────────────────┐
+│  Steam Deck / handheld   │◄──────────────────────────►│      Windows PC          │
+│  Decky plugin            │   discovery  (UDP 42138)   │  SaveSync.exe (tray)     │
+│                          │   sync API   (TCP 42137)   │                          │
+│  compatdata/<id>/pfx/    │                            │  %APPDATA%, Documents,   │
+│    drive_c/users/        │                            │  Saved Games, ...        │
+│      steamuser/...       │                            │                          │
+└──────────────────────────┘                            └──────────────────────────┘
+```
+
+## How it works
+
+A non-Steam game on Linux runs under Proton, which gives it a Windows-shaped
+home inside its own prefix:
+
+```
+steamapps/compatdata/<appid>/pfx/drive_c/users/steamuser/AppData/Roaming/Balatro
+```
+
+On Windows the same game writes to:
+
+```
+C:\Users\<you>\AppData\Roaming\Balatro
+```
+
+Those are the *same path* relative to a user profile. So the save database ships
+a single entry per game, written with Windows placeholders, and each device
+resolves it against its own idea of a profile:
+
+```json
+"balatro": { "name": "Balatro", "saves": [{ "path": "<winAppData>/Balatro" }] }
+```
+
+Games that are not in the database are found by scanning the prefix for a folder
+matching the shortcut's name, skipping caches, logs and crash dumps. Anything
+still unresolved can be pointed at the right folder by hand.
+
+## Conflict handling
+
+Every sync records the manifest of what both devices agreed on. Next time, the
+current state of each side is compared against that common ancestor:
+
+| Local | Remote | Result |
+|-------|--------|--------|
+| unchanged | unchanged | already in sync |
+| changed | unchanged | upload |
+| unchanged | changed | download |
+| **changed** | **changed** | **conflict — you choose** |
+
+A conflict shows both saves side by side with their timestamps and file counts,
+marks the newer one, and writes nothing until you pick. The losing side is
+archived first, so the choice is reversible from the backups list.
+
+Content is compared by hash, not timestamp, so copying a save between devices
+does not by itself register as a change.
+
+## Install
+
+Grab both files from the [latest release](https://github.com/danielcamilo1/decky-local-saves-sync/releases/latest):
+
+**Handheld** — install `decky-local-saves-sync.zip` through Decky Loader
+(*Developer → Install Plugin from ZIP*). Requires [Decky Loader](https://decky.xyz).
+
+**Windows PC** — run `SaveSync.exe`. No installer; it sits in the system tray.
+Allow it through the firewall on **private** networks when prompted.
+
+Then pair them: on the handheld tap **Show pairing code for this device**, and
+enter the 6-digit code on the PC (or the other way round). Both devices must be
+on the same network.
+
+## Using it
+
+Once paired, the plugin syncs a game's save when you close it and pulls the
+newest save before you launch it, mirroring Steam Cloud. You can also sync any
+game — or everything — by hand from either device.
+
+Both settings can be turned off if you would rather sync only on demand.
+
+## Safety
+
+- **Backups before every write.** The save folder is archived before anything
+  overwrites it, and the last 10 snapshots (configurable) are kept per game.
+  Restore any of them from the game's options.
+- **Pairing is explicit.** A short-lived, rate-limited 6-digit code establishes a
+  per-device token. Nothing is readable without one.
+- **Archives are treated as hostile.** Incoming data is unpacked to a staging
+  directory and rejected if any member escapes it, is a symlink, or is a device
+  node — the live save is never touched by an archive that fails validation.
+- **LAN only.** Traffic is plain HTTP on your local network, not encrypted, and
+  nothing is sent to any server. Don't use it on a network you don't trust.
+
+## Ports
+
+| Port      | Bound to  | Purpose                                       |
+|-----------|-----------|-----------------------------------------------|
+| 42137/tcp | all       | Sync API — token required                     |
+| 42138/udp | all       | Peer discovery (multicast + broadcast)        |
+| 42139/tcp | localhost | The Windows interface — never network-facing  |
+
+## Repository layout
+
+```
+main.py                  Decky plugin backend
+src/                     Decky plugin frontend (TypeScript + React)
+py_modules/savesync/     shared core, used unchanged by BOTH devices
+data/gamedb.json         curated save locations
+windows/savesync_win/    Windows companion (tray + local web interface)
+windows/SaveSync.spec    PyInstaller build
+tests/                   test suite
+docs/PROTOCOL.md         wire protocol
+```
+
+The `savesync` package is the whole point of the layout: the Decky backend
+imports it from `py_modules`, and PyInstaller pulls it from the same directory
+when building the `.exe`, so the two devices cannot drift apart on protocol.
+
+## Development
+
+```bash
+pnpm install
+pnpm run build              # build the frontend
+pnpm run watch              # rebuild on change
+
+python -m pip install aiohttp
+python -m unittest discover -s tests -v
+```
+
+The test suite covers manifest and conflict logic, archive safety, pairing,
+discovery packet handling, the shipped database's format, and an end-to-end
+suite that pairs two live servers over loopback and moves real saves between
+them.
+
+To run the Windows companion from source (from the repository root, so
+`py_modules` is importable):
+
+```bash
+python -m savesync_win --console
+```
+
+## Contributing a game
+
+Add an entry to [`data/gamedb.json`](data/gamedb.json), keyed by the slugified
+game name, with paths written using the placeholders listed at the top of that
+file. Keep the keys alphabetical — `tests/test_gamedb.py` enforces the format.
+
+## Licence
+
+BSD-3-Clause. See [LICENSE](LICENSE).
