@@ -1,0 +1,267 @@
+"""Persistent configuration and sync state.
+
+Stored as a single JSON document, written atomically so a crash mid-write
+cannot leave the plugin with an unreadable config (which would strand every
+pairing and every sync record).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import socket
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+DEFAULT_PORT = 42137
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "port": DEFAULT_PORT,
+    "auto_sync_on_game_close": True,
+    "auto_sync_on_game_launch": True,
+    "discovery_enabled": True,
+    "backup_keep": 10,
+    "delete_extraneous": True,
+    "notify_on_sync": True,
+}
+
+
+def default_device_name() -> str:
+    try:
+        hostname = socket.gethostname().split(".")[0]
+    except OSError:
+        hostname = ""
+    return hostname or "Unknown device"
+
+
+class Store:
+    """Thread-safe JSON-backed state."""
+
+    def __init__(self, path: Path, platform_name: str):
+        self.path = Path(path)
+        self.platform = platform_name
+        self._lock = threading.RLock()
+        self._data: Dict[str, Any] = {}
+        self.load()
+
+    # -- persistence -------------------------------------------------------
+
+    def load(self) -> None:
+        with self._lock:
+            data: Dict[str, Any] = {}
+            try:
+                with open(self.path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, json.JSONDecodeError):
+                data = {}
+
+            data.setdefault("device_id", uuid.uuid4().hex)
+            data.setdefault("device_name", default_device_name())
+            data.setdefault("platform", self.platform)
+            data.setdefault("peers", {})
+            data.setdefault("games", {})
+            settings = dict(DEFAULT_SETTINGS)
+            settings.update(data.get("settings") or {})
+            data["settings"] = settings
+
+            self._data = data
+            self.save()
+
+    def save(self) -> None:
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            handle = tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=str(self.path.parent),
+                prefix=".savesync-",
+                suffix=".tmp",
+                delete=False,
+            )
+            try:
+                with handle:
+                    json.dump(self._data, handle, indent=2, sort_keys=True)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(handle.name, self.path)
+            except OSError:
+                try:
+                    os.unlink(handle.name)
+                except OSError:
+                    pass
+                raise
+
+    # -- identity ----------------------------------------------------------
+
+    @property
+    def device_id(self) -> str:
+        return self._data["device_id"]
+
+    @property
+    def device_name(self) -> str:
+        return self._data["device_name"]
+
+    @device_name.setter
+    def device_name(self, value: str) -> None:
+        with self._lock:
+            self._data["device_name"] = value.strip() or default_device_name()
+            self.save()
+
+    # -- settings ----------------------------------------------------------
+
+    @property
+    def settings(self) -> Dict[str, Any]:
+        return dict(self._data["settings"])
+
+    def get_setting(self, key: str, fallback: Any = None) -> Any:
+        return self._data["settings"].get(key, DEFAULT_SETTINGS.get(key, fallback))
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._data["settings"][key] = value
+            self.save()
+
+    def update_settings(self, values: Dict[str, Any]) -> None:
+        with self._lock:
+            self._data["settings"].update(values)
+            self.save()
+
+    # -- peers -------------------------------------------------------------
+
+    @property
+    def peers(self) -> Dict[str, Dict[str, Any]]:
+        return dict(self._data["peers"])
+
+    def get_peer(self, device_id: str) -> Optional[Dict[str, Any]]:
+        peer = self._data["peers"].get(device_id)
+        return dict(peer) if peer else None
+
+    def add_peer(
+        self,
+        device_id: str,
+        name: str,
+        token: str,
+        platform_name: str = "",
+        address: str = "",
+        port: int = DEFAULT_PORT,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            peer = {
+                "device_id": device_id,
+                "name": name,
+                "token": token,
+                "platform": platform_name,
+                "address": address,
+                "port": port,
+                "paired_at": time.time(),
+                "last_seen": time.time(),
+            }
+            self._data["peers"][device_id] = peer
+            self.save()
+            return dict(peer)
+
+    def touch_peer(self, device_id: str, address: str = "", port: int = 0) -> None:
+        with self._lock:
+            peer = self._data["peers"].get(device_id)
+            if not peer:
+                return
+            peer["last_seen"] = time.time()
+            if address:
+                peer["address"] = address
+            if port:
+                peer["port"] = port
+            self.save()
+
+    def remove_peer(self, device_id: str) -> bool:
+        with self._lock:
+            if device_id not in self._data["peers"]:
+                return False
+            del self._data["peers"][device_id]
+            # Drop that peer's sync history so a re-pair starts clean.
+            for game in self._data["games"].values():
+                game.get("last_sync", {}).pop(device_id, None)
+            self.save()
+            return True
+
+    def peer_token(self, device_id: str) -> Optional[str]:
+        peer = self._data["peers"].get(device_id)
+        return peer.get("token") if peer else None
+
+    def find_peer_by_token(self, token: str) -> Optional[Dict[str, Any]]:
+        if not token:
+            return None
+        for peer in self._data["peers"].values():
+            if secrets.compare_digest(str(peer.get("token", "")), token):
+                return dict(peer)
+        return None
+
+    # -- per-game state ----------------------------------------------------
+
+    def game(self, game_key: str) -> Dict[str, Any]:
+        with self._lock:
+            entry = self._data["games"].setdefault(
+                game_key,
+                {"manual_path": "", "enabled": True, "last_sync": {}, "excludes": []},
+            )
+            entry.setdefault("last_sync", {})
+            entry.setdefault("excludes", [])
+            entry.setdefault("enabled", True)
+            entry.setdefault("manual_path", "")
+            return entry
+
+    def set_manual_path(self, game_key: str, path: str) -> None:
+        with self._lock:
+            self.game(game_key)["manual_path"] = path or ""
+            self.save()
+
+    def set_game_enabled(self, game_key: str, enabled: bool) -> None:
+        with self._lock:
+            self.game(game_key)["enabled"] = bool(enabled)
+            self.save()
+
+    def last_sync_digest(self, game_key: str, peer_id: str) -> Optional[str]:
+        record = self.game(game_key)["last_sync"].get(peer_id)
+        return record.get("digest") if record else None
+
+    def record_sync(
+        self,
+        game_key: str,
+        peer_id: str,
+        digest: str,
+        direction: str,
+        files: int = 0,
+        size: int = 0,
+    ) -> None:
+        """Remember the common ancestor after a successful sync."""
+        with self._lock:
+            self.game(game_key)["last_sync"][peer_id] = {
+                "digest": digest,
+                "direction": direction,
+                "timestamp": time.time(),
+                "files": files,
+                "size": size,
+            }
+            self.save()
+
+    def sync_history(self, game_key: str) -> Dict[str, Any]:
+        return dict(self.game(game_key)["last_sync"])
+
+    def all_games(self) -> Dict[str, Any]:
+        return dict(self._data["games"])
+
+    def to_public_dict(self) -> Dict[str, Any]:
+        return {
+            "device_id": self.device_id,
+            "device_name": self.device_name,
+            "platform": self._data.get("platform", self.platform),
+            "settings": self.settings,
+            "peers": [
+                {k: v for k, v in peer.items() if k != "token"}
+                for peer in self._data["peers"].values()
+            ],
+        }

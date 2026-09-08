@@ -1,0 +1,192 @@
+"""Ties shortcuts, prefixes and the save database into a list of syncable games.
+
+This is the one place that knows how the two platforms differ:
+
+* **Linux/SteamOS** - each non-Steam shortcut has its own Proton prefix under
+  ``compatdata``; save roots live inside it.
+* **Windows** - the game writes to the real user profile; there is no prefix.
+
+Everything downstream (server, client, sync engine) works with the resulting
+:class:`GameEntry` list and never branches on platform again.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+from . import paths
+from .gamedb import GameDB, SaveCandidate, resolve_save_locations
+from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest
+from .shortcuts import Shortcut, load_shortcuts, resolve_prefix
+
+CACHE_TTL = 30.0
+
+
+@dataclass
+class GameEntry:
+    """A non-Steam game and the folder we believe holds its saves."""
+
+    game_key: str
+    app_name: str
+    app_id: int = 0
+    save_path: str = ""
+    save_source: str = ""
+    confidence: float = 0.0
+    prefix: str = ""
+    install_dir: str = ""
+    enabled: bool = True
+    candidates: List[SaveCandidate] = field(default_factory=list)
+    exists: bool = False
+    file_count: int = 0
+    total_size: int = 0
+    newest_mtime: float = 0.0
+    last_play_time: int = 0
+
+    @property
+    def is_resolved(self) -> bool:
+        return bool(self.save_path)
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "game_key": self.game_key,
+            "app_name": self.app_name,
+            "app_id": self.app_id,
+            "save_path": self.save_path,
+            "save_source": self.save_source,
+            "confidence": self.confidence,
+            "prefix": self.prefix,
+            "install_dir": self.install_dir,
+            "enabled": self.enabled,
+            "exists": self.exists,
+            "file_count": self.file_count,
+            "total_size": self.total_size,
+            "newest_mtime": self.newest_mtime,
+            "last_play_time": self.last_play_time,
+            "is_resolved": self.is_resolved,
+            "candidates": [c.to_dict() for c in self.candidates],
+        }
+
+
+class GameProvider:
+    """Enumerates syncable games for this device, with a short-lived cache."""
+
+    def __init__(
+        self,
+        store,
+        db: GameDB,
+        logger: Optional[Callable[[str], None]] = None,
+    ):
+        self.store = store
+        self.db = db
+        self._logger = logger
+        self._cache: List[GameEntry] = []
+        self._cache_time = 0.0
+        self._steam_root: Optional[Path] = None
+
+    def _log(self, message: str) -> None:
+        if self._logger:
+            self._logger(message)
+
+    @property
+    def steam_root(self) -> Optional[Path]:
+        if self._steam_root is None:
+            self._steam_root = paths.find_steam_root()
+        return self._steam_root
+
+    def invalidate(self) -> None:
+        self._cache = []
+        self._cache_time = 0.0
+        self._steam_root = None
+
+    # -- enumeration -------------------------------------------------------
+
+    def _build_entry(self, shortcut: Shortcut) -> GameEntry:
+        game_state = self.store.game(shortcut.game_key)
+        entry = GameEntry(
+            game_key=shortcut.game_key,
+            app_name=shortcut.app_name,
+            app_id=shortcut.app_id,
+            enabled=bool(game_state.get("enabled", True)),
+            last_play_time=shortcut.last_play_time,
+        )
+
+        install_dir = shortcut.install_dir
+        if install_dir:
+            entry.install_dir = str(install_dir)
+
+        if paths.is_windows():
+            roots = paths.windows_profile_roots()
+        else:
+            prefix = resolve_prefix(shortcut, self.steam_root)
+            if prefix is None:
+                # No Proton prefix yet: the game has never been launched here,
+                # so there is nothing to sync from this device.
+                self._log(f"no compatdata prefix for {shortcut.app_name!r}")
+                return entry
+            entry.prefix = str(prefix)
+            roots = paths.prefix_profile_roots(prefix)
+
+        candidates = resolve_save_locations(
+            game_name=shortcut.app_name,
+            game_key=shortcut.game_key,
+            db=self.db,
+            roots=roots,
+            install_dir=install_dir,
+            manual_override=game_state.get("manual_path") or None,
+        )
+        entry.candidates = candidates
+
+        best = next((c for c in candidates if c.exists), None) or (
+            candidates[0] if candidates else None
+        )
+        if best is not None:
+            entry.save_path = best.path
+            entry.save_source = best.source
+            entry.confidence = best.confidence
+            entry.exists = best.exists
+            entry.file_count = best.file_count
+            entry.total_size = best.total_size
+            entry.newest_mtime = best.newest_mtime
+
+        return entry
+
+    def list_games(self, refresh: bool = False) -> List[GameEntry]:
+        now = time.time()
+        if not refresh and self._cache and (now - self._cache_time) < CACHE_TTL:
+            return self._cache
+
+        shortcuts = load_shortcuts(self.steam_root)
+        seen: Dict[str, GameEntry] = {}
+        for shortcut in shortcuts:
+            # The same game can be added under several Steam users; keep the
+            # entry that actually resolved to save data.
+            entry = self._build_entry(shortcut)
+            existing = seen.get(entry.game_key)
+            if existing is None or (entry.exists and not existing.exists):
+                seen[entry.game_key] = entry
+
+        self._cache = sorted(seen.values(), key=lambda e: e.app_name.lower())
+        self._cache_time = now
+        self._log(f"resolved {len(self._cache)} non-Steam game(s)")
+        return self._cache
+
+    def get(self, game_key: str, refresh: bool = False) -> Optional[GameEntry]:
+        for entry in self.list_games(refresh=refresh):
+            if entry.game_key == game_key:
+                return entry
+        return None
+
+    # -- manifests ---------------------------------------------------------
+
+    def excludes_for(self, game_key: str):
+        extra = tuple(self.store.game(game_key).get("excludes") or ())
+        return DEFAULT_EXCLUDES + extra
+
+    def manifest(self, game_key: str, refresh: bool = False) -> Manifest:
+        entry = self.get(game_key, refresh=refresh)
+        if entry is None or not entry.save_path:
+            return Manifest()
+        return build_manifest(Path(entry.save_path), excludes=self.excludes_for(game_key))

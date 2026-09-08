@@ -1,0 +1,11 @@
+{
+  "name": "Local Saves Sync",
+  "author": "danielcamilo1",
+  "flags": ["_root"],
+  "api_version": 1,
+  "publish": {
+    "tags": ["save-sync", "non-steam", "network", "utility"],
+    "description": "Sync non-Steam game saves between your Steam Deck / handheld and a Windows PC over your local network, the way Steam Cloud does it for Steam games.",
+    "image": "https://raw.githubusercontent.com/danielcamilo1/decky-local-saves-sync/main/assets/banner.png"
+  }
+}

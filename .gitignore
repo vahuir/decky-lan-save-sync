@@ -1,0 +1,17 @@
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+windows/build/
+windows/dist/
+*.spec.bak
+.DS_Store
+.vscode/settings.json
+*.log
+out/
+.venv/

@@ -1,0 +1,330 @@
+"""End-to-end sync between two live servers over loopback.
+
+Stands up two complete devices (store + provider + server + client + engine),
+pairs them, and drives real save data across a real socket. This is the test
+that proves the pieces actually fit together.
+"""
+
+import asyncio
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
+
+from savesync import manifest as mf  # noqa: E402
+from savesync import protocol  # noqa: E402
+from savesync.client import SyncClient  # noqa: E402
+from savesync.gamedb import GameDB  # noqa: E402
+from savesync.manifest import DEFAULT_EXCLUDES, build_manifest  # noqa: E402
+from savesync.pairing import PairingManager  # noqa: E402
+from savesync.provider import GameEntry  # noqa: E402
+from savesync.server import SyncServer  # noqa: E402
+from savesync.state import Store  # noqa: E402
+from savesync.syncengine import SyncEngine  # noqa: E402
+
+
+class StubProvider:
+    """A provider backed by a plain directory, standing in for Steam."""
+
+    def __init__(self, store, save_root: Path, games):
+        self.store = store
+        self.save_root = Path(save_root)
+        self._games = games  # {game_key: app_name}
+
+    def list_games(self, refresh=False):
+        entries = []
+        for game_key, app_name in self._games.items():
+            path = self.save_root / game_key
+            manifest = build_manifest(path)
+            entries.append(
+                GameEntry(
+                    game_key=game_key,
+                    app_name=app_name,
+                    save_path=str(path),
+                    save_source="db",
+                    confidence=1.0,
+                    enabled=bool(self.store.game(game_key).get("enabled", True)),
+                    exists=path.is_dir(),
+                    file_count=manifest.file_count,
+                    total_size=manifest.total_size,
+                )
+            )
+        return entries
+
+    def get(self, game_key, refresh=False):
+        return next((g for g in self.list_games() if g.game_key == game_key), None)
+
+    def excludes_for(self, game_key):
+        return DEFAULT_EXCLUDES
+
+    def manifest(self, game_key, refresh=False):
+        entry = self.get(game_key)
+        if entry is None:
+            return mf.Manifest()
+        return build_manifest(Path(entry.save_path))
+
+
+class Device:
+    """One complete device under test."""
+
+    def __init__(self, root: Path, name: str, platform: str, games):
+        self.root = root
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.saves = root / "saves"
+        self.work = root / "work"
+        self.saves.mkdir(exist_ok=True)
+        self.work.mkdir(exist_ok=True)
+
+        self.store = Store(root / "state.json", platform)
+        self.store.device_name = name
+        self.provider = StubProvider(self.store, self.saves, games)
+        self.pairing = PairingManager()
+        self.server = SyncServer(self.store, self.provider, self.pairing, self.work)
+        self.client = SyncClient(self.store, self.provider, self.work)
+        self.engine = SyncEngine(self.store, self.provider, self.client)
+        self.port = 0
+
+    async def start(self):
+        self.port = await self.server.start(0, host="127.0.0.1")
+
+    async def stop(self):
+        await self.server.stop()
+
+    def write_save(self, game_key: str, relpath: str, content: str):
+        target = self.saves / game_key / relpath
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+    def read_save(self, game_key: str, relpath: str) -> str:
+        return (self.saves / game_key / relpath).read_text()
+
+    def save_digest(self, game_key: str) -> str:
+        return build_manifest(self.saves / game_key).digest
+
+    def peer_record(self, other: "Device"):
+        peer = self.store.get_peer(other.store.device_id)
+        if peer:
+            peer["address"] = "127.0.0.1"
+            peer["port"] = other.port
+        return peer
+
+
+class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    GAMES = {"balatro": "Balatro", "dead-cells": "Dead Cells"}
+
+    async def asyncSetUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="savesync-it-")
+        root = Path(self._tmp)
+        self.deck = Device(root / "deck", "Steam Deck", "linux", self.GAMES)
+        self.pc = Device(root / "pc", "Gaming PC", "windows", self.GAMES)
+        await self.deck.start()
+        await self.pc.start()
+
+    async def asyncTearDown(self):
+        await self.deck.stop()
+        await self.pc.stop()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    async def _pair(self):
+        """Deck displays a code; the PC submits it."""
+        session = self.deck.pairing.start()
+        peer = await self.pc.client.pair("127.0.0.1", self.deck.port, session.code)
+        return peer
+
+    # -- handshake ---------------------------------------------------------
+
+    async def test_probe_reports_device_info(self):
+        info = await self.pc.client.probe("127.0.0.1", self.deck.port)
+        self.assertEqual(info["device_name"], "Steam Deck")
+        self.assertEqual(info["platform"], "linux")
+        self.assertEqual(info["protocol"], protocol.PROTOCOL_VERSION)
+
+    async def test_pairing_establishes_mutual_records(self):
+        peer = await self._pair()
+        self.assertEqual(peer["name"], "Steam Deck")
+        # Both sides now know each other.
+        self.assertIsNotNone(self.pc.store.get_peer(self.deck.store.device_id))
+        self.assertIsNotNone(self.deck.store.get_peer(self.pc.store.device_id))
+        # And they agree on the shared token.
+        self.assertEqual(
+            self.pc.store.peer_token(self.deck.store.device_id),
+            self.deck.store.peer_token(self.pc.store.device_id),
+        )
+
+    async def test_wrong_code_does_not_pair(self):
+        session = self.deck.pairing.start()
+        wrong = "000000" if session.code != "000000" else "111111"
+        with self.assertRaises(Exception):
+            await self.pc.client.pair("127.0.0.1", self.deck.port, wrong)
+        self.assertEqual(self.pc.store.peers, {})
+
+    async def test_unauthenticated_requests_are_refused(self):
+        import aiohttp
+
+        url = f"http://127.0.0.1:{self.deck.port}{protocol.EP_GAMES}"
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                self.assertEqual(response.status, 401)
+            async with session.get(url, headers={"Authorization": "Bearer nope"}) as response:
+                self.assertEqual(response.status, 401)
+
+    # -- transfer ----------------------------------------------------------
+
+    async def test_upload_pushes_local_save_to_peer(self):
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "pc run in progress")
+        peer = self.pc.peer_record(self.deck)
+
+        result = await self.pc.engine.sync_game(peer, "balatro")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], protocol.DIRECTION_UPLOAD)
+        self.assertEqual(self.deck.read_save("balatro", "save.jkr"), "pc run in progress")
+        self.assertEqual(self.pc.save_digest("balatro"), self.deck.save_digest("balatro"))
+
+    async def test_download_pulls_remote_save(self):
+        await self._pair()
+        self.deck.write_save("balatro", "save.jkr", "deck run")
+        peer = self.pc.peer_record(self.deck)
+
+        result = await self.pc.engine.sync_game(peer, "balatro")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], protocol.DIRECTION_DOWNLOAD)
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "deck run")
+
+    async def test_nested_save_structure_survives_round_trip(self):
+        await self._pair()
+        self.pc.write_save("dead-cells", "profiles/slot1/user.dat", "slot one")
+        self.pc.write_save("dead-cells", "profiles/slot2/user.dat", "slot two")
+        self.pc.write_save("dead-cells", "settings.cfg", "config")
+        peer = self.pc.peer_record(self.deck)
+
+        await self.pc.engine.sync_game(peer, "dead-cells")
+
+        self.assertEqual(self.deck.read_save("dead-cells", "profiles/slot2/user.dat"), "slot two")
+        self.assertEqual(self.pc.save_digest("dead-cells"), self.deck.save_digest("dead-cells"))
+
+    async def test_in_sync_is_a_no_op(self):
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "same")
+        peer = self.pc.peer_record(self.deck)
+        await self.pc.engine.sync_game(peer, "balatro")
+
+        second = await self.pc.engine.sync_game(peer, "balatro")
+        self.assertEqual(second["action"], "none")
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["state"], mf.IN_SYNC)
+
+    # -- conflicts ---------------------------------------------------------
+
+    async def test_conflict_is_reported_and_writes_nothing(self):
+        await self._pair()
+        # Establish a common ancestor first.
+        self.pc.write_save("balatro", "save.jkr", "shared base")
+        peer = self.pc.peer_record(self.deck)
+        await self.pc.engine.sync_game(peer, "balatro")
+
+        # Now both sides diverge.
+        self.pc.write_save("balatro", "save.jkr", "pc progress")
+        self.deck.write_save("balatro", "save.jkr", "deck progress")
+
+        result = await self.pc.engine.sync_game(peer, "balatro")
+
+        self.assertEqual(result["state"], mf.CONFLICT)
+        self.assertTrue(result["needs_user_choice"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["action"], "none")
+        # Neither save was touched.
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "pc progress")
+        self.assertEqual(self.deck.read_save("balatro", "save.jkr"), "deck progress")
+
+    async def test_conflict_resolved_keep_local(self):
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "base")
+        peer = self.pc.peer_record(self.deck)
+        await self.pc.engine.sync_game(peer, "balatro")
+        self.pc.write_save("balatro", "save.jkr", "pc wins")
+        self.deck.write_save("balatro", "save.jkr", "deck loses")
+
+        result = await self.pc.engine.sync_game(peer, "balatro", resolution="local")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], protocol.DIRECTION_UPLOAD)
+        self.assertEqual(self.deck.read_save("balatro", "save.jkr"), "pc wins")
+
+    async def test_conflict_resolved_keep_remote(self):
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "base")
+        peer = self.pc.peer_record(self.deck)
+        await self.pc.engine.sync_game(peer, "balatro")
+        self.pc.write_save("balatro", "save.jkr", "pc loses")
+        self.deck.write_save("balatro", "save.jkr", "deck wins")
+
+        result = await self.pc.engine.sync_game(peer, "balatro", resolution="remote")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["action"], protocol.DIRECTION_DOWNLOAD)
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "deck wins")
+
+    async def test_first_link_with_both_populated_needs_a_choice(self):
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "pc had a run")
+        self.deck.write_save("balatro", "save.jkr", "deck had a run")
+        peer = self.pc.peer_record(self.deck)
+
+        result = await self.pc.engine.sync_game(peer, "balatro")
+        self.assertEqual(result["state"], mf.CONFLICT)
+        self.assertTrue(result["needs_user_choice"])
+
+    # -- backups and bulk --------------------------------------------------
+
+    async def test_overwritten_save_is_backed_up_first(self):
+        from savesync.archive import list_backups
+
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "about to be replaced")
+        self.deck.write_save("balatro", "save.jkr", "incoming")
+        peer = self.pc.peer_record(self.deck)
+
+        await self.pc.engine.sync_game(peer, "balatro", resolution="remote")
+
+        backups = list_backups(self.pc.work / "backups", "balatro")
+        self.assertGreaterEqual(len(backups), 1, "a backup must exist before overwriting")
+
+    async def test_sync_all_reports_synced_and_conflicts(self):
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        # balatro: clean upload. dead-cells: divergent, so a conflict.
+        self.pc.write_save("balatro", "save.jkr", "only on pc")
+        self.pc.write_save("dead-cells", "user.dat", "pc side")
+        self.deck.write_save("dead-cells", "user.dat", "deck side")
+
+        summary = await self.pc.engine.sync_all(peer)
+
+        synced_keys = {s["game_key"] for s in summary["synced"]}
+        conflict_keys = {c["game_key"] for c in summary["conflicts"]}
+        self.assertIn("balatro", synced_keys)
+        self.assertIn("dead-cells", conflict_keys)
+        self.assertEqual(summary["failures"], [])
+
+    async def test_status_reports_remote_missing_game(self):
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        self.deck.provider._games = {"balatro": "Balatro"}  # deck lacks dead-cells
+        status = await self.pc.engine.status(peer, "dead-cells")
+        self.assertEqual(status["state"], "remote_missing")
+
+    async def test_unpair_removes_access(self):
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        self.assertTrue(await self.pc.client.unpair(peer))
+        self.assertEqual(self.pc.store.peers, {})
+        self.assertEqual(self.deck.store.peers, {})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
