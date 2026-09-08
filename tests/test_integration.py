@@ -33,6 +33,9 @@ class StubProvider:
         self.store = store
         self.save_root = Path(save_root)
         self._games = games  # {game_key: app_name}
+        # Games Steam knows about but whose save folder never resolved -- a
+        # redirected Proton prefix that does not exist, say.
+        self.unresolved = set()
         # Counts only forced re-enumerations: the real GameProvider serves
         # refresh=False from a cache, so those are cheap. A refresh re-parses
         # shortcuts.vdf and re-runs the heuristic folder search for every game.
@@ -45,11 +48,21 @@ class StubProvider:
         for game_key, app_name in self._games.items():
             path = self.save_root / game_key
             manifest = build_manifest(path)
+            if game_key in self.unresolved:
+                entries.append(
+                    GameEntry(
+                        game_key=game_key,
+                        app_name=app_name,
+                        unresolved_reason="Launch options point at a missing prefix.",
+                    )
+                )
+                continue
             entries.append(
                 GameEntry(
                     game_key=game_key,
                     app_name=app_name,
                     save_path=str(path),
+                    prefix_source="default",
                     save_source="db",
                     confidence=1.0,
                     enabled=bool(self.store.game(game_key).get("enabled", True)),
@@ -327,6 +340,35 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.deck.provider._games = {"balatro": "Balatro"}  # deck lacks dead-cells
         status = await self.pc.engine.status(peer, "dead-cells")
         self.assertEqual(status["state"], "remote_missing")
+
+    async def test_status_reports_both_save_locations(self):
+        """Each device needs the other's folder to show them side by side."""
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "pc")
+        self.deck.write_save("balatro", "save.jkr", "pc")
+        peer = self.pc.peer_record(self.deck)
+
+        status = await self.pc.engine.status(peer, "balatro")
+
+        self.assertTrue(status["save_path"])
+        self.assertTrue(status["remote_save_path"])
+        self.assertNotEqual(status["save_path"], status["remote_save_path"])
+        self.assertEqual(status["remote_platform"], "linux")
+
+    async def test_unresolved_games_are_reported_not_dropped(self):
+        """A game whose save folder never resolved used to vanish from the
+        summary, making a broken setup look like a clean run."""
+        await self._pair()
+        self.pc.provider.unresolved.add("dead-cells")
+        self.pc.write_save("balatro", "save.jkr", "pc")
+        peer = self.pc.peer_record(self.deck)
+
+        summary = await self.pc.engine.sync_all(peer)
+
+        skipped = {item["game_key"] for item in summary["skipped"]}
+        self.assertIn("dead-cells", skipped)
+        reason = next(i["reason"] for i in summary["skipped"] if i["game_key"] == "dead-cells")
+        self.assertIn("prefix", reason)
 
     async def test_status_all_sweeps_the_game_list_once(self):
         """status_all must not re-enumerate games once per game.

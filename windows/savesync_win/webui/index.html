@@ -57,6 +57,22 @@
   button.primary:hover:not(:disabled) { background: #5aa8e0; }
   button.danger { color: var(--err); }
   .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); }
+  /* Both save locations, so it is obvious which folders a sync actually
+     touches -- a redirected Proton prefix is otherwise invisible. */
+  .paths { margin-top: 8px; display: grid; gap: 4px; }
+  .pathrow { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
+  .pathrow .tag {
+    flex: none; min-width: 74px; color: var(--muted); font-size: 11px;
+    text-transform: uppercase; letter-spacing: .04em;
+  }
+  .pathrow code {
+    font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+    font-size: 11.5px; color: var(--text); background: var(--panel-2);
+    border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px;
+    word-break: break-all; min-width: 0;
+  }
+  .pathrow code.missing { color: var(--warn); border-color: #4a3f28; }
+  .pathrow .note { color: var(--muted); font-size: 11px; }
   .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
   dialog {
@@ -241,6 +257,39 @@ function renderDiscovered() {
     </div>`).join("");
 }
 
+/** The two folders a sync moves data between, this PC first. */
+function renderPathPair(game, status, peer) {
+  const rows = [];
+  const line = (tag, path, opts = {}) => {
+    if (!path) return "";
+    const missing = opts.missing ? " missing" : "";
+    const note = opts.note ? ` <span class="note">${escapeHtml(opts.note)}</span>` : "";
+    return `<div class="pathrow"><span class="tag">${escapeHtml(tag)}</span>
+      <code class="${missing.trim()}">${escapeHtml(path)}</code>${note}</div>`;
+  };
+
+  rows.push(line("This PC", game.save_path, {
+    missing: !game.exists,
+    note: game.exists ? "" : "folder does not exist yet",
+  }));
+
+  if (status && status.remote_save_path) {
+    // A prefix reached through custom launch options is worth calling out:
+    // it is the difference between syncing the save and syncing an empty
+    // folder Steam created at the default location.
+    const custom = status.remote_prefix_source === "launch_options";
+    rows.push(line(peer ? peer.name : "Other device", status.remote_save_path, {
+      note: custom ? "custom Proton prefix" : "",
+    }));
+  } else if (status && status.state === "remote_missing") {
+    rows.push(`<div class="pathrow"><span class="tag">${escapeHtml(peer ? peer.name : "Other device")}</span>
+      <span class="note">not added as a non-Steam game there</span></div>`);
+  }
+
+  const body = rows.filter(Boolean).join("");
+  return body ? `<div class="paths">${body}</div>` : "";
+}
+
 function renderGames() {
   const box = $("games");
   const resolved = STATE.games.filter((g) => g.is_resolved);
@@ -254,6 +303,8 @@ function renderGames() {
     return;
   }
 
+  const peer = STATE.status.peers.find((p) => p.device_id === STATE.activePeer);
+
   const rows = resolved.map((g) => {
     const st = STATE.statuses[g.game_key];
     const [label, color] = st ? (STATE_STYLE[st.state] || STATE_STYLE.error) : ["", ""];
@@ -262,6 +313,7 @@ function renderGames() {
         <div class="title">${escapeHtml(g.app_name)}</div>
         <div class="sub">${st ? escapeHtml(st.reason)
           : `${g.file_count} files · ${humanSize(g.total_size)} · changed ${relTime(g.newest_mtime)}`}</div>
+        ${renderPathPair(g, st, peer)}
       </div>
       ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
       <button data-sync="${g.game_key}" ${STATE.activePeer ? "" : "disabled"}>Sync</button>
@@ -272,7 +324,7 @@ function renderGames() {
     <div class="row">
       <div class="grow">
         <div class="title">${escapeHtml(g.app_name)}</div>
-        <div class="sub">No save folder found for this game.</div>
+        <div class="sub">${escapeHtml(g.unresolved_reason || "No save folder found for this game.")}</div>
       </div>
       <span class="pill" style="color:var(--muted)">Skipped</span>
     </div>`);
@@ -424,7 +476,17 @@ async function syncGame(gameKey, resolution) {
   if (!res.ok) { toast(res.error); return; }
   const result = res.result;
   if (result.needs_user_choice && !result.ok) { promptConflict(game, result); return; }
-  if (result.action === "none") toast(`${game.app_name} is already up to date.`);
+  if (result.action === "none") {
+    // "Nothing to do" and "nothing found anywhere" look identical from here
+    // unless we say which one happened.
+    if (result.state === "empty") {
+      toast(`No save data found for ${game.app_name} on either device.`);
+    } else if (result.state === "unavailable" || result.state === "remote_missing") {
+      toast(`${game.app_name}: ${result.reason}`);
+    } else {
+      toast(`${game.app_name} is already up to date.`);
+    }
+  }
   else toast(`${result.action === "upload" ? "Uploaded" : "Downloaded"} ${game.app_name}.`);
   await loadSyncStatus();
 }

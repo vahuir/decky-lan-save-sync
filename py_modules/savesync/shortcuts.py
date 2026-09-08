@@ -6,6 +6,8 @@ them up, so they are the saves worth syncing ourselves.
 
 from __future__ import annotations
 
+import os
+import re
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,12 +28,19 @@ class Shortcut:
     start_dir: str
     last_play_time: int = 0
     steam_user_id: str = ""
+    #: Raw contents of the shortcut's "Launch Options" box.
+    launch_options: str = ""
     #: Every plausible compatdata folder name, best guess first.
     app_id_candidates: List[int] = field(default_factory=list)
 
     @property
     def game_key(self) -> str:
         return slugify(self.app_name)
+
+    @property
+    def compat_data_path(self) -> Optional[Path]:
+        """The compatdata folder this shortcut was redirected to, if any."""
+        return compat_data_override(self.launch_options)
 
     @property
     def install_dir(self) -> Optional[Path]:
@@ -49,7 +58,45 @@ class Shortcut:
             "start_dir": self.start_dir,
             "last_play_time": self.last_play_time,
             "steam_user_id": self.steam_user_id,
+            "launch_options": self.launch_options,
         }
+
+
+# ``STEAM_COMPAT_DATA_PATH=/somewhere %command%`` in a shortcut's launch
+# options moves the Proton prefix off the default compatdata location. Accepts
+# the bare, double- and single-quoted forms; ``%command%`` never matches because
+# the unquoted alternative stops at whitespace.
+_COMPAT_PATH_RE = re.compile(
+    r"""STEAM_COMPAT_DATA_PATH\s*=\s*(?:"([^"]*)"|'([^']*)'|(\S+))""",
+    re.IGNORECASE,
+)
+
+
+def compat_data_override(launch_options: str) -> Optional[Path]:
+    """Extract an explicit compatdata path from a shortcut's launch options.
+
+    Users redirect prefixes to keep large games (or a shared prefix) off the
+    internal drive. Steam records the setting only here, so a plugin that looks
+    solely at ``steamapps/compatdata`` silently reads the wrong -- usually
+    empty -- folder.
+    """
+    if not launch_options:
+        return None
+
+    match = _COMPAT_PATH_RE.search(launch_options)
+    if not match:
+        return None
+
+    raw = next((g for g in match.groups() if g is not None), "").strip()
+    if not raw:
+        return None
+
+    # Launch options go through a shell, so they may carry $HOME or ~.
+    expanded = os.path.expanduser(os.path.expandvars(raw))
+    if not expanded or "$" in expanded:
+        # An unset variable would leave a literal "$FOO" and resolve to garbage.
+        return None
+    return Path(expanded)
 
 
 def legacy_app_id(exe: str, app_name: str) -> int:
@@ -122,6 +169,7 @@ def load_shortcuts(steam_root: Optional[Path] = None) -> List[Shortcut]:
                 continue
             exe = str(lowered.get("exe") or lowered.get("unquotedexe") or "")
             start_dir = str(lowered.get("startdir") or lowered.get("unquotedstartdir") or "")
+            launch_options = str(lowered.get("launchoptions") or "")
             candidates = _app_id_candidates(lowered, exe, app_name)
 
             shortcuts.append(
@@ -132,11 +180,89 @@ def load_shortcuts(steam_root: Optional[Path] = None) -> List[Shortcut]:
                     start_dir=start_dir,
                     last_play_time=int(lowered.get("lastplaytime") or 0),
                     steam_user_id=user_dir.name,
+                    launch_options=launch_options,
                     app_id_candidates=candidates,
                 )
             )
 
     return shortcuts
+
+
+class PrefixResolution:
+    """Where a shortcut's Proton prefix lives, and how we worked that out."""
+
+    __slots__ = ("prefix", "source", "detail")
+
+    def __init__(self, prefix=None, source="none", detail=""):
+        self.prefix: Optional[Path] = prefix
+        #: "default", "launch_options", or "none".
+        self.source = source
+        #: Human-readable explanation, shown in the UI when nothing resolved.
+        self.detail = detail
+
+
+def _prefix_within(compat_dir: Path, app_ids: List[int]) -> Optional[Path]:
+    """Find the ``pfx`` directory under a compatdata folder."""
+    pfx = compat_dir / "pfx"
+    if pfx.is_dir():
+        return pfx
+    # The path may already point at the prefix itself.
+    if (compat_dir / "drive_c").is_dir():
+        return compat_dir
+    # Some users redirect several games into one shared parent, leaving Steam to
+    # create the usual per-app-id folder underneath it.
+    for app_id in app_ids:
+        nested = compat_dir / str(app_id) / "pfx"
+        if nested.is_dir():
+            return nested
+    return None
+
+
+def resolve_prefix_info(
+    shortcut: Shortcut,
+    steam_root: Optional[Path] = None,
+    libraries: Optional[List[Path]] = None,
+) -> PrefixResolution:
+    """Locate a shortcut's Proton prefix.
+
+    An explicit ``STEAM_COMPAT_DATA_PATH`` in the launch options wins outright.
+    We deliberately do *not* fall back to the default location when that
+    override fails to resolve: Steam still creates the default folder, so
+    falling back would find an empty prefix, report a successful sync and write
+    saves somewhere the game never reads.
+    """
+    app_ids = shortcut.app_id_candidates or [shortcut.app_id]
+
+    override = shortcut.compat_data_path
+    if override is not None:
+        prefix = _prefix_within(override, app_ids)
+        if prefix is not None:
+            return PrefixResolution(prefix, "launch_options")
+        return PrefixResolution(
+            None,
+            "none",
+            f"Launch options redirect this game's Proton prefix to {override}, "
+            "but no prefix exists there yet. Launch the game once with those "
+            "options, or check the path.",
+        )
+
+    if libraries is None:
+        steam_root = steam_root or find_steam_root()
+        if steam_root is None:
+            return PrefixResolution(None, "none", "No Steam installation found.")
+        libraries = find_library_folders(steam_root)
+
+    for app_id in app_ids:
+        for library in libraries:
+            prefix = library / "steamapps" / "compatdata" / str(app_id) / "pfx"
+            if prefix.is_dir():
+                return PrefixResolution(prefix, "default")
+
+    return PrefixResolution(
+        None,
+        "none",
+        "No Proton prefix found. Launch the game once so Steam creates it.",
+    )
 
 
 def resolve_prefix(
@@ -153,15 +279,4 @@ def resolve_prefix(
     once: doing it per shortcut re-parses libraryfolders.vdf and re-walks
     /run/media for every game on the device.
     """
-    if libraries is None:
-        steam_root = steam_root or find_steam_root()
-        if steam_root is None:
-            return None
-        libraries = find_library_folders(steam_root)
-
-    for app_id in shortcut.app_id_candidates or [shortcut.app_id]:
-        for library in libraries:
-            prefix = library / "steamapps" / "compatdata" / str(app_id) / "pfx"
-            if prefix.is_dir():
-                return prefix
-    return None
+    return resolve_prefix_info(shortcut, steam_root, libraries).prefix

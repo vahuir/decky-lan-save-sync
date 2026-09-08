@@ -19,6 +19,10 @@ export interface Game {
   save_source: string;
   confidence: number;
   prefix: string;
+  /** How the prefix was located: "default", "launch_options" or "none". */
+  prefix_source: string;
+  /** Why nothing resolved, phrased for the user. */
+  unresolved_reason: string;
   install_dir: string;
   enabled: boolean;
   exists: boolean;
@@ -113,6 +117,16 @@ export interface SyncStatus {
   local_size?: number;
   remote_size?: number;
   save_path?: string;
+  save_source?: string;
+  prefix?: string;
+  prefix_source?: string;
+  local_platform?: string;
+  /** Where the other device keeps this save, so both folders can be shown. */
+  remote_save_path?: string;
+  remote_save_source?: string;
+  remote_prefix?: string;
+  remote_prefix_source?: string;
+  remote_platform?: string;
   peer_name?: string;
   diff?: { added: string[]; removed: string[]; modified: string[]; total: number };
 }
@@ -129,6 +143,7 @@ export interface SyncSummary {
   synced: SyncResult[];
   conflicts: SyncResult[];
   failures: { game_key: string; app_name: string; error: string }[];
+  skipped: { game_key: string; app_name: string; reason: string }[];
   peer_name: string;
 }
 

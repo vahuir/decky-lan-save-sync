@@ -12,6 +12,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from . import manifest as mf
+from . import paths
 from . import protocol
 from .protocol import PeerUnavailable, ProtocolError
 
@@ -56,17 +57,22 @@ class SyncEngine:
         """
         local_entry = await asyncio.to_thread(self.provider.get, game_key, refresh)
         if local_entry is None or not local_entry.save_path:
+            # Prefer the provider's specific explanation (a redirected
+            # compatdata path that does not exist, say) over the generic one.
+            reason = getattr(local_entry, "unresolved_reason", "") if local_entry else ""
             return {
                 "game_key": game_key,
+                "app_name": getattr(local_entry, "app_name", "") if local_entry else "",
                 "state": "unavailable",
-                "reason": "No save folder resolved on this device.",
+                "reason": reason or "No save folder resolved on this device.",
                 "needs_user_choice": False,
             }
 
         # The provider was refreshed just above (or deliberately not), so the
         # manifest must not trigger another sweep of its own.
         local = await asyncio.to_thread(self.provider.manifest, game_key, False)
-        remote = await self.client.remote_manifest(peer, game_key)
+        detail = await self.client.remote_manifest_detail(peer, game_key)
+        remote, remote_meta = detail if detail else (None, {})
 
         if remote is None:
             return {
@@ -86,6 +92,16 @@ class SyncEngine:
         payload["game_key"] = game_key
         payload["app_name"] = local_entry.app_name
         payload["save_path"] = local_entry.save_path
+        payload["prefix"] = local_entry.prefix
+        payload["prefix_source"] = local_entry.prefix_source
+        payload["save_source"] = local_entry.save_source
+        payload["local_platform"] = "windows" if paths.is_windows() else "linux"
+        # Where the *other* device keeps this save, so each side can show both.
+        payload["remote_save_path"] = remote_meta.get("save_path", "")
+        payload["remote_save_source"] = remote_meta.get("save_source", "")
+        payload["remote_prefix"] = remote_meta.get("prefix", "")
+        payload["remote_prefix_source"] = remote_meta.get("prefix_source", "")
+        payload["remote_platform"] = remote_meta.get("platform", "")
         payload["peer_id"] = peer["device_id"]
         payload["peer_name"] = peer.get("name", "")
         payload["diff"] = mf.diff_manifests(remote, local).to_dict()
@@ -184,9 +200,23 @@ class SyncEngine:
         synced: List[Dict[str, Any]] = []
         conflicts: List[Dict[str, Any]] = []
         failures: List[Dict[str, Any]] = []
+        skipped: List[Dict[str, Any]] = []
 
         for entry in games:
-            if not entry.enabled or not entry.is_resolved:
+            if not entry.enabled:
+                continue
+            if not entry.is_resolved:
+                # Reported rather than dropped: a game whose save folder never
+                # resolved is exactly the case that used to look like a clean
+                # run with nothing to do.
+                skipped.append(
+                    {
+                        "game_key": entry.game_key,
+                        "app_name": entry.app_name,
+                        "reason": entry.unresolved_reason
+                        or "No save folder resolved on this device.",
+                    }
+                )
                 continue
             try:
                 outcome = await self.sync_game(peer, entry.game_key, refresh=False)
@@ -207,14 +237,24 @@ class SyncEngine:
                 protocol.DIRECTION_DOWNLOAD,
             ):
                 synced.append(outcome)
+            elif outcome.get("state") in (mf.EMPTY, "unavailable", "remote_missing"):
+                skipped.append(
+                    {
+                        "game_key": entry.game_key,
+                        "app_name": entry.app_name,
+                        "reason": outcome.get("reason", ""),
+                    }
+                )
 
         self._log(
             f"sync-all finished: {len(synced)} synced, "
-            f"{len(conflicts)} conflict(s), {len(failures)} failure(s)"
+            f"{len(conflicts)} conflict(s), {len(failures)} failure(s), "
+            f"{len(skipped)} skipped"
         )
         return {
             "synced": synced,
             "conflicts": conflicts,
             "failures": failures,
+            "skipped": skipped,
             "peer_name": peer.get("name", ""),
         }

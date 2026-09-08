@@ -21,7 +21,7 @@ from . import paths
 from .paths import find_library_folders
 from .gamedb import GameDB, SaveCandidate, resolve_save_locations
 from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest
-from .shortcuts import Shortcut, load_shortcuts, resolve_prefix
+from .shortcuts import Shortcut, load_shortcuts, resolve_prefix_info
 
 CACHE_TTL = 30.0
 
@@ -37,6 +37,10 @@ class GameEntry:
     save_source: str = ""
     confidence: float = 0.0
     prefix: str = ""
+    #: How the prefix was located: "default", "launch_options" or "none".
+    prefix_source: str = ""
+    #: Why nothing resolved, phrased for the user.
+    unresolved_reason: str = ""
     install_dir: str = ""
     enabled: bool = True
     candidates: List[SaveCandidate] = field(default_factory=list)
@@ -59,6 +63,8 @@ class GameEntry:
             "save_source": self.save_source,
             "confidence": self.confidence,
             "prefix": self.prefix,
+            "prefix_source": self.prefix_source,
+            "unresolved_reason": self.unresolved_reason,
             "install_dir": self.install_dir,
             "enabled": self.enabled,
             "exists": self.exists,
@@ -123,14 +129,22 @@ class GameProvider:
         if paths.is_windows():
             roots = paths.windows_profile_roots()
         else:
-            prefix = resolve_prefix(shortcut, self.steam_root, self._libraries)
-            if prefix is None:
-                # No Proton prefix yet: the game has never been launched here,
-                # so there is nothing to sync from this device.
-                self._log(f"no compatdata prefix for {shortcut.app_name!r}")
+            resolution = resolve_prefix_info(shortcut, self.steam_root, self._libraries)
+            if resolution.prefix is None:
+                # No usable Proton prefix: either the game has never been
+                # launched here, or its launch options point somewhere we could
+                # not find. Either way there is nothing to sync from this device,
+                # and guessing would be worse than saying so.
+                entry.unresolved_reason = resolution.detail
+                self._log(f"no prefix for {shortcut.app_name!r}: {resolution.detail}")
                 return entry
-            entry.prefix = str(prefix)
-            roots = paths.prefix_profile_roots(prefix)
+            entry.prefix = str(resolution.prefix)
+            entry.prefix_source = resolution.source
+            if resolution.source == "launch_options":
+                self._log(
+                    f"{shortcut.app_name!r} uses a custom compatdata path: {resolution.prefix}"
+                )
+            roots = paths.prefix_profile_roots(resolution.prefix)
 
         candidates = resolve_save_locations(
             game_name=shortcut.app_name,

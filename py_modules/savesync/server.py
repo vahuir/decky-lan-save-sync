@@ -222,6 +222,10 @@ class SyncServer:
         payload["game_key"] = game_key
         payload["app_name"] = entry.app_name
         payload["save_path"] = entry.save_path
+        payload["save_source"] = entry.save_source
+        payload["prefix"] = entry.prefix
+        payload["prefix_source"] = entry.prefix_source
+        payload["platform"] = self.store.platform
         return web.json_response(payload)
 
     async def handle_archive_get(self, request: web.Request) -> web.StreamResponse:

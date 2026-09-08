@@ -91,7 +91,15 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
     }
 
     if (result.action === "none") {
-      toast(game.app_name, "Already up to date.");
+      // "Nothing to do" and "nothing found anywhere" are very different
+      // outcomes; reporting both as success hides a broken save path.
+      if (result.state === "empty") {
+        toast(game.app_name, "No save data found on either device.");
+      } else if (result.state === "unavailable" || result.state === "remote_missing") {
+        toast(game.app_name, result.reason);
+      } else {
+        toast(game.app_name, "Already up to date.");
+      }
     } else {
       const verb = result.action === "upload" ? "Uploaded" : "Downloaded";
       toast(game.app_name, `${verb} ${result.result?.written ?? 0} file(s).`);
@@ -108,12 +116,13 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
       toast("Sync failed", res.error);
       return;
     }
-    const { synced, conflicts, failures } = res.summary;
+    const { synced, conflicts, failures, skipped } = res.summary;
     toast(
       "Sync finished",
       `${synced.length} synced` +
         (conflicts.length ? `, ${conflicts.length} need a choice` : "") +
-        (failures.length ? `, ${failures.length} failed` : ""),
+        (failures.length ? `, ${failures.length} failed` : "") +
+        (skipped?.length ? `, ${skipped.length} skipped` : ""),
     );
     void loadStatuses();
   };
@@ -222,9 +231,10 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
               <Field
                 label={game.app_name}
                 description={
-                  game.prefix
+                  game.unresolved_reason ||
+                  (game.prefix
                     ? "Could not work out where this game saves. Pick the folder yourself."
-                    : "Launch the game once so Proton creates its prefix."
+                    : "Launch the game once so Proton creates its prefix.")
                 }
                 onActivate={() =>
                   showModal(

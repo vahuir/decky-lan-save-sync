@@ -7,7 +7,7 @@ import contextlib
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import aiohttp
 
@@ -132,8 +132,14 @@ class SyncClient:
         except aiohttp.ClientError as exc:
             raise PeerUnavailable(str(exc)) from exc
 
-    async def remote_manifest(self, peer: Dict[str, Any], game_key: str) -> Optional[Manifest]:
-        """The peer's manifest, or ``None`` if it does not have that game."""
+    async def remote_manifest_detail(
+        self, peer: Dict[str, Any], game_key: str
+    ) -> Optional[Tuple[Manifest, Dict[str, Any]]]:
+        """The peer's manifest plus the envelope around it.
+
+        The envelope carries where the peer keeps this game's saves, which is
+        what lets each device show both folder locations side by side.
+        """
         address, port = self._endpoint(peer)
         url = self._base(address, port) + f"/api/v1/games/{game_key}/manifest"
         try:
@@ -142,9 +148,15 @@ class SyncClient:
                     if response.status == 404:
                         return None
                     await self._raise_for_status(response)
-                    return Manifest.from_dict(await response.json())
+                    payload = await response.json()
+                    return Manifest.from_dict(payload), payload
         except aiohttp.ClientError as exc:
             raise PeerUnavailable(str(exc)) from exc
+
+    async def remote_manifest(self, peer: Dict[str, Any], game_key: str) -> Optional[Manifest]:
+        """The peer's manifest, or ``None`` if it does not have that game."""
+        detail = await self.remote_manifest_detail(peer, game_key)
+        return detail[0] if detail else None
 
     async def download(self, peer: Dict[str, Any], game_key: str) -> Dict[str, Any]:
         """Pull the peer's save and apply it here, after backing ours up."""
