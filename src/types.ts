@@ -1,0 +1,142 @@
+/** Shapes returned by the Python backend. Keep in sync with py_modules/savesync. */
+
+export interface SaveCandidate {
+  path: string;
+  source: "manual" | "db" | "heuristic";
+  confidence: number;
+  label: string;
+  exists: boolean;
+  file_count: number;
+  total_size: number;
+  newest_mtime: number;
+}
+
+export interface Game {
+  game_key: string;
+  app_name: string;
+  app_id: number;
+  save_path: string;
+  save_source: string;
+  confidence: number;
+  prefix: string;
+  install_dir: string;
+  enabled: boolean;
+  exists: boolean;
+  file_count: number;
+  total_size: number;
+  newest_mtime: number;
+  last_play_time: number;
+  is_resolved: boolean;
+  candidates: SaveCandidate[];
+}
+
+export interface Peer {
+  device_id: string;
+  name: string;
+  platform: string;
+  address: string;
+  port: number;
+  paired_at: number;
+  last_seen: number;
+}
+
+export interface DiscoveredPeer {
+  device_id: string;
+  device_name: string;
+  platform: string;
+  address: string;
+  port: number;
+  version: string;
+  protocol: number;
+  last_seen: number;
+  is_stale: boolean;
+  seconds_since_seen: number;
+  is_paired: boolean;
+}
+
+export interface PairingSession {
+  code: string;
+  expires_at: number;
+  seconds_remaining: number;
+  attempts_remaining: number;
+  expired: boolean;
+}
+
+export interface Settings {
+  port: number;
+  auto_sync_on_game_close: boolean;
+  auto_sync_on_game_launch: boolean;
+  discovery_enabled: boolean;
+  backup_keep: number;
+  delete_extraneous: boolean;
+  notify_on_sync: boolean;
+}
+
+export interface Status {
+  ok: boolean;
+  version: string;
+  device_id: string;
+  device_name: string;
+  platform: string;
+  port: number;
+  settings: Settings;
+  peers: Peer[];
+  discovered: DiscoveredPeer[];
+  pairing: PairingSession | null;
+  database_size: number;
+}
+
+/** Mirrors savesync.manifest state constants. */
+export type SyncState =
+  | "in_sync"
+  | "upload"
+  | "download"
+  | "conflict"
+  | "local_only"
+  | "remote_only"
+  | "empty"
+  | "remote_missing"
+  | "unavailable"
+  | "error";
+
+export interface SyncStatus {
+  game_key: string;
+  app_name?: string;
+  state: SyncState;
+  reason: string;
+  needs_user_choice: boolean;
+  newer_side?: "local" | "remote" | "equal";
+  local_newest?: number;
+  remote_newest?: number;
+  local_files?: number;
+  remote_files?: number;
+  local_size?: number;
+  remote_size?: number;
+  save_path?: string;
+  peer_name?: string;
+  diff?: { added: string[]; removed: string[]; modified: string[]; total: number };
+}
+
+export interface SyncResult extends SyncStatus {
+  action: "upload" | "download" | "none";
+  ok: boolean;
+  resolution?: string;
+  elapsed?: number;
+  result?: { written: number; deleted: number; backup: string; digest: string };
+}
+
+export interface SyncSummary {
+  synced: SyncResult[];
+  conflicts: SyncResult[];
+  failures: { game_key: string; app_name: string; error: string }[];
+  peer_name: string;
+}
+
+export interface Backup {
+  path: string;
+  name: string;
+  size: number;
+  created: number;
+}
+
+export type Result<T> = ({ ok: true } & T) | { ok: false; error: string; error_type?: string };

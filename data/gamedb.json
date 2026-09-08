@@ -1,0 +1,370 @@
+{
+  "version": 1,
+  "updated": "2026-09-07",
+  "_comment": "Save locations for non-Steam games, written with Windows placeholders. On Windows these resolve against the real user profile; on Linux they resolve to the same location inside the game's Proton prefix (drive_c/users/steamuser/...). Games not listed here are still handled by the heuristic prefix scanner, and any game's folder can be overridden by hand in the plugin UI. Contributions welcome: keep entries alphabetical by key and prefer the narrowest folder that contains the saves.",
+  "placeholders": {
+    "<winAppData>": "AppData/Roaming",
+    "<winLocalAppData>": "AppData/Local",
+    "<winLocalAppDataLow>": "AppData/LocalLow",
+    "<winDocuments>": "Documents",
+    "<winMyGames>": "Documents/My Games",
+    "<winSavedGames>": "Saved Games",
+    "<winPublic>": "C:/Users/Public",
+    "<winProgramData>": "C:/ProgramData",
+    "<game>": "the shortcut's start directory"
+  },
+  "games": {
+    "balatro": {
+      "name": "Balatro",
+      "saves": [
+        {
+          "path": "<winAppData>/Balatro"
+        }
+      ]
+    },
+    "baldurs-gate-3": {
+      "name": "Baldur's Gate 3",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/Larian Studios/Baldur's Gate 3/PlayerProfiles"
+        }
+      ]
+    },
+    "celeste": {
+      "name": "Celeste",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/Celeste/Saves"
+        }
+      ]
+    },
+    "cult-of-the-lamb": {
+      "name": "Cult of the Lamb",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Massive Monster/Cult of the Lamb"
+        }
+      ]
+    },
+    "cuphead": {
+      "name": "Cuphead",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/StudioMDHR/Cuphead"
+        }
+      ]
+    },
+    "cyberpunk-2077": {
+      "name": "Cyberpunk 2077",
+      "saves": [
+        {
+          "path": "<winSavedGames>/CD Projekt Red/Cyberpunk 2077"
+        }
+      ]
+    },
+    "dark-souls-iii": {
+      "name": "Dark Souls III",
+      "saves": [
+        {
+          "path": "<winAppData>/DarkSoulsIII"
+        }
+      ]
+    },
+    "deep-rock-galactic": {
+      "name": "Deep Rock Galactic",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/FSD/Saved/SaveGames"
+        }
+      ]
+    },
+    "deltarune": {
+      "name": "DELTARUNE",
+      "saves": [
+        {
+          "path": "<winAppData>/DELTARUNE"
+        }
+      ]
+    },
+    "disco-elysium": {
+      "name": "Disco Elysium",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/ZAUM Studio/Disco Elysium"
+        }
+      ]
+    },
+    "dont-starve-together": {
+      "name": "Don't Starve Together",
+      "saves": [
+        {
+          "path": "<winDocuments>/Klei/DoNotStarveTogether"
+        }
+      ]
+    },
+    "elden-ring": {
+      "name": "Elden Ring",
+      "saves": [
+        {
+          "path": "<winAppData>/EldenRing"
+        }
+      ]
+    },
+    "enter-the-gungeon": {
+      "name": "Enter the Gungeon",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Dodge Roll/Enter the Gungeon"
+        }
+      ]
+    },
+    "factorio": {
+      "name": "Factorio",
+      "saves": [
+        {
+          "path": "<winAppData>/Factorio/saves"
+        },
+        {
+          "path": "<winAppData>/Factorio/mods"
+        }
+      ]
+    },
+    "grand-theft-auto-v": {
+      "name": "Grand Theft Auto V",
+      "aliases": [
+        "gta v",
+        "gta 5"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/Rockstar Games/GTA V/Profiles"
+        }
+      ]
+    },
+    "hades": {
+      "name": "Hades",
+      "saves": [
+        {
+          "path": "<winSavedGames>/Hades"
+        }
+      ]
+    },
+    "hogwarts-legacy": {
+      "name": "Hogwarts Legacy",
+      "saves": [
+        {
+          "path": "<winAppData>/Hogwarts Legacy/Saved/SaveGames"
+        }
+      ]
+    },
+    "hollow-knight": {
+      "name": "Hollow Knight",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Team Cherry/Hollow Knight"
+        }
+      ]
+    },
+    "inscryption": {
+      "name": "Inscryption",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Daniel Mullins Games/Inscryption"
+        }
+      ]
+    },
+    "katana-zero": {
+      "name": "Katana ZERO",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/KatanaZero"
+        }
+      ]
+    },
+    "lethal-company": {
+      "name": "Lethal Company",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/ZeekerssRBLX/Lethal Company"
+        }
+      ]
+    },
+    "minecraft-java-edition": {
+      "name": "Minecraft: Java Edition",
+      "aliases": [
+        "minecraft",
+        "minecraft launcher"
+      ],
+      "saves": [
+        {
+          "path": "<winAppData>/.minecraft/saves"
+        }
+      ]
+    },
+    "noita": {
+      "name": "Noita",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Nolla_Games_Noita"
+        }
+      ]
+    },
+    "outer-wilds": {
+      "name": "Outer Wilds",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Mobius Digital/Outer Wilds"
+        }
+      ]
+    },
+    "palworld": {
+      "name": "Palworld",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/Pal/Saved/SaveGames"
+        }
+      ]
+    },
+    "pizza-tower": {
+      "name": "Pizza Tower",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/PizzaTower"
+        }
+      ]
+    },
+    "red-dead-redemption-2": {
+      "name": "Red Dead Redemption 2",
+      "saves": [
+        {
+          "path": "<winDocuments>/Rockstar Games/Red Dead Redemption 2/Profiles"
+        }
+      ]
+    },
+    "rimworld": {
+      "name": "RimWorld",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Ludeon Studios/RimWorld by Ludeon Studios"
+        }
+      ]
+    },
+    "risk-of-rain-2": {
+      "name": "Risk of Rain 2",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Hopoo Games/Risk of Rain 2"
+        }
+      ]
+    },
+    "satisfactory": {
+      "name": "Satisfactory",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/FactoryGame/Saved/SaveGames"
+        }
+      ]
+    },
+    "sekiro-shadows-die-twice": {
+      "name": "Sekiro: Shadows Die Twice",
+      "aliases": [
+        "sekiro"
+      ],
+      "saves": [
+        {
+          "path": "<winAppData>/Sekiro"
+        }
+      ]
+    },
+    "slay-the-spire": {
+      "name": "Slay the Spire",
+      "saves": [
+        {
+          "path": "<game>/saves"
+        },
+        {
+          "path": "<game>/preferences"
+        }
+      ]
+    },
+    "stardew-valley": {
+      "name": "Stardew Valley",
+      "saves": [
+        {
+          "path": "<winAppData>/StardewValley/Saves"
+        }
+      ]
+    },
+    "terraria": {
+      "name": "Terraria",
+      "saves": [
+        {
+          "path": "<winMyGames>/Terraria"
+        }
+      ]
+    },
+    "the-binding-of-isaac-repentance": {
+      "name": "The Binding of Isaac: Repentance",
+      "aliases": [
+        "binding of isaac repentance",
+        "the binding of isaac rebirth"
+      ],
+      "saves": [
+        {
+          "path": "<winMyGames>/Binding of Isaac Repentance"
+        }
+      ]
+    },
+    "the-witcher-3-wild-hunt": {
+      "name": "The Witcher 3: Wild Hunt",
+      "aliases": [
+        "the witcher 3"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/The Witcher 3/gamesaves"
+        }
+      ]
+    },
+    "tunic": {
+      "name": "TUNIC",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Andrew Shouldice/Secret Legend/SAVES"
+        }
+      ]
+    },
+    "ultrakill": {
+      "name": "ULTRAKILL",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/New Blood Interactive/ULTRAKILL"
+        }
+      ]
+    },
+    "undertale": {
+      "name": "UNDERTALE",
+      "saves": [
+        {
+          "path": "<winAppData>/UNDERTALE"
+        }
+      ]
+    },
+    "valheim": {
+      "name": "Valheim",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/IronGate/Valheim"
+        }
+      ]
+    },
+    "vampire-survivors": {
+      "name": "Vampire Survivors",
+      "saves": [
+        {
+          "path": "<winAppData>/Vampire_Survivors"
+        }
+      ]
+    }
+  }
+}

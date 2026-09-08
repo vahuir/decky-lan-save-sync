@@ -1,0 +1,159 @@
+import {
+  DialogButton,
+  Focusable,
+  ModalRoot,
+  PanelSection,
+  PanelSectionRow,
+  ToggleField,
+} from "@decky/ui";
+import { useEffect, useState } from "react";
+import { getBackups, restoreBackup, setGameEnabled, setManualPath } from "../api";
+import { confidenceLabel, humanSize, relativeTime } from "../format";
+import type { Backup, Game } from "../types";
+
+interface Props {
+  game: Game;
+  onChanged: () => void;
+  closeModal?: () => void;
+}
+
+/** Per-game settings: which folder, whether to sync it, and backup recovery. */
+export function GameDetailModal({ game, onChanged, closeModal }: Props) {
+  const [enabled, setEnabled] = useState(game.enabled);
+  const [backups, setBackups] = useState<Backup[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    getBackups(game.game_key)
+      .then((res) => setBackups(res.ok ? res.backups : []))
+      .catch(() => undefined);
+  }, [game.game_key]);
+
+  const toggle = async (value: boolean) => {
+    setEnabled(value);
+    await setGameEnabled(game.game_key, value);
+    onChanged();
+  };
+
+  const chooseFolder = async (path: string) => {
+    setBusy(true);
+    const res = await setManualPath(game.game_key, path);
+    setBusy(false);
+    setMessage(res.ok ? "Save folder updated." : res.error);
+    onChanged();
+  };
+
+  const restore = async (backup: Backup) => {
+    setBusy(true);
+    const res = await restoreBackup(game.game_key, backup.path);
+    setBusy(false);
+    setMessage(res.ok ? `Restored ${backup.name}.` : res.error);
+    onChanged();
+  };
+
+  return (
+    <ModalRoot closeModal={closeModal}>
+      <div style={{ fontSize: "1.2em", fontWeight: "bold", marginBottom: "10px" }}>
+        {game.app_name}
+      </div>
+
+      <PanelSection title="Save folder">
+        <PanelSectionRow>
+          <div style={{ fontSize: "0.8em", wordBreak: "break-all", opacity: 0.85 }}>
+            {game.save_path || "No folder found for this game."}
+          </div>
+        </PanelSectionRow>
+        {game.is_resolved && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "0.75em", opacity: 0.6 }}>
+              {confidenceLabel(game.save_source, game.confidence)} ·{" "}
+              {game.file_count} file{game.file_count === 1 ? "" : "s"} ·{" "}
+              {humanSize(game.total_size)} · changed {relativeTime(game.newest_mtime)}
+            </div>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ToggleField
+            label="Sync this game"
+            checked={enabled}
+            onChange={toggle}
+            disabled={busy}
+          />
+        </PanelSectionRow>
+      </PanelSection>
+
+      {game.candidates.length > 1 && (
+        <PanelSection title="Other detected folders">
+          {game.candidates
+            .filter((candidate) => candidate.path !== game.save_path)
+            .slice(0, 5)
+            .map((candidate) => (
+              <PanelSectionRow key={candidate.path}>
+                <Focusable
+                  style={{ display: "flex", alignItems: "center", gap: "8px" }}
+                  onActivate={() => chooseFolder(candidate.path)}
+                >
+                  <div style={{ flex: 1, fontSize: "0.75em", wordBreak: "break-all" }}>
+                    <div>{candidate.path}</div>
+                    <div style={{ opacity: 0.55 }}>
+                      {candidate.exists
+                        ? `${candidate.file_count} files · ${humanSize(candidate.total_size)}`
+                        : "empty"}
+                    </div>
+                  </div>
+                  <DialogButton
+                    style={{ minWidth: "70px" }}
+                    onClick={() => chooseFolder(candidate.path)}
+                  >
+                    Use
+                  </DialogButton>
+                </Focusable>
+              </PanelSectionRow>
+            ))}
+        </PanelSection>
+      )}
+
+      {game.save_source === "manual" && (
+        <PanelSection>
+          <PanelSectionRow>
+            <DialogButton onClick={() => chooseFolder("")}>
+              Clear folder override
+            </DialogButton>
+          </PanelSectionRow>
+        </PanelSection>
+      )}
+
+      <PanelSection title={`Backups (${backups.length})`}>
+        {backups.length === 0 && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "0.8em", opacity: 0.6 }}>
+              A backup is taken automatically before any sync overwrites this save.
+            </div>
+          </PanelSectionRow>
+        )}
+        {backups.slice(0, 6).map((backup) => (
+          <PanelSectionRow key={backup.path}>
+            <Focusable style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <div style={{ flex: 1, fontSize: "0.78em" }}>
+                <div>{relativeTime(backup.created)}</div>
+                <div style={{ opacity: 0.55 }}>{humanSize(backup.size)}</div>
+              </div>
+              <DialogButton
+                style={{ minWidth: "90px" }}
+                disabled={busy}
+                onClick={() => restore(backup)}
+              >
+                Restore
+              </DialogButton>
+            </Focusable>
+          </PanelSectionRow>
+        ))}
+      </PanelSection>
+
+      {message && (
+        <div style={{ marginTop: "10px", fontSize: "0.8em", opacity: 0.8 }}>{message}</div>
+      )}
+    </ModalRoot>
+  );
+}

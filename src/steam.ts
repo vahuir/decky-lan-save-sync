@@ -1,0 +1,73 @@
+/**
+ * Thin, defensive access to the Steam client globals.
+ *
+ * These are not a public API, so every lookup is guarded: if Valve moves
+ * something, auto-sync quietly stops working rather than taking the whole
+ * plugin down with it.
+ */
+
+/** Steam's app_type bitmask value for a non-Steam shortcut. */
+const APP_TYPE_SHORTCUT = 1073741824;
+
+interface AppOverview {
+  appid: number;
+  display_name: string;
+  app_type: number;
+}
+
+interface LifetimeUpdate {
+  unAppID: number;
+  bRunning: boolean;
+}
+
+declare const appStore: { GetAppOverviewByAppID?: (id: number) => AppOverview | undefined } | undefined;
+declare const SteamClient: {
+  GameSessions?: {
+    RegisterForAppLifetimeNotifications?: (
+      cb: (update: LifetimeUpdate) => void,
+    ) => { unregister: () => void };
+  };
+} | undefined;
+
+function appOverview(appId: number): AppOverview | undefined {
+  try {
+    return typeof appStore !== "undefined"
+      ? appStore?.GetAppOverviewByAppID?.(appId)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Subscribe to non-Steam games starting and stopping.
+ *
+ * Steam Cloud already handles real Steam titles, so anything that is not a
+ * shortcut is ignored.
+ */
+export function registerShortcutLifetime(
+  handler: (appName: string, running: boolean) => void,
+): () => void {
+  try {
+    const registration =
+      typeof SteamClient !== "undefined"
+        ? SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.((update) => {
+            const overview = appOverview(update.unAppID);
+            if (!overview || overview.app_type !== APP_TYPE_SHORTCUT) return;
+            const name = overview.display_name?.trim();
+            if (name) handler(name, update.bRunning);
+          })
+        : undefined;
+
+    return () => {
+      try {
+        registration?.unregister();
+      } catch {
+        /* already gone */
+      }
+    };
+  } catch (error) {
+    console.error("[savesync] could not hook game lifetime notifications", error);
+    return () => undefined;
+  }
+}

@@ -1,0 +1,60 @@
+/** Typed wrappers around the Python backend methods. */
+
+import { callable } from "@decky/api";
+import type {
+  Backup,
+  Game,
+  Result,
+  Settings,
+  Status,
+  SyncResult,
+  SyncStatus,
+  SyncSummary,
+} from "./types";
+
+export const getStatus = callable<[], Status>("get_status");
+export const getGames = callable<[refresh: boolean], Result<{ games: Game[] }>>("get_games");
+
+export const setDeviceName =
+  callable<[name: string], Result<{ device_name: string }>>("set_device_name");
+export const updateSettings =
+  callable<[values: Partial<Settings>], Result<{ settings: Settings }>>("update_settings");
+
+export const setManualPath =
+  callable<[game_key: string, path: string], Result<{ path: string }>>("set_manual_path");
+export const setGameEnabled =
+  callable<[game_key: string, enabled: boolean], Result<{ enabled: boolean }>>("set_game_enabled");
+export const browseFolder = callable<
+  [path: string],
+  Result<{ path: string; parent: string; directories: string[] }>
+>("browse_folder");
+
+export const startPairing = callable<[], Result<{ pairing: Status["pairing"]; port: number }>>(
+  "start_pairing",
+);
+export const cancelPairing = callable<[], Result<{}>>("cancel_pairing");
+export const pairWith =
+  callable<[address: string, port: number, code: string], Result<{}>>("pair_with");
+export const unpair = callable<[device_id: string], Result<{}>>("unpair");
+export const refreshPeers = callable<[], Result<{}>>("refresh_peers");
+
+export const getSyncStatus =
+  callable<[device_id: string, game_key: string], Result<{ status: SyncStatus }>>(
+    "get_sync_status",
+  );
+export const getAllSyncStatus =
+  callable<[device_id: string], Result<{ statuses: SyncStatus[] }>>("get_all_sync_status");
+export const syncGame = callable<
+  [device_id: string, game_key: string, resolution: string],
+  Result<{ result: SyncResult }>
+>("sync_game");
+export const syncAll =
+  callable<[device_id: string], Result<{ summary: SyncSummary }>>("sync_all");
+
+export const getBackups =
+  callable<[game_key: string], Result<{ backups: Backup[] }>>("get_backups");
+export const restoreBackup =
+  callable<[game_key: string, backup_path: string], Result<{ written: number }>>("restore_backup");
+
+export const onGameEvent =
+  callable<[app_name: string, running: boolean], Result<{}>>("on_game_event");

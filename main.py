@@ -1,0 +1,425 @@
+"""Decky backend for Local Saves Sync.
+
+Runs on the SteamOS/Linux side. Owns the long-lived services (discovery and the
+HTTP server) and exposes the plugin API the frontend calls through
+``@decky/api``'s ``callable``.
+
+All the real work lives in ``py_modules/savesync``, which the Windows companion
+imports unchanged, so the two devices can never drift apart on protocol.
+"""
+
+import asyncio
+import os
+import sys
+import traceback
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import decky
+
+# Decky puts py_modules on the path, but be explicit so the plugin also runs
+# under a plain interpreter during development.
+PLUGIN_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(PLUGIN_DIR / "py_modules"))
+
+from savesync import protocol  # noqa: E402
+from savesync.archive import list_backups  # noqa: E402
+from savesync.client import SyncClient  # noqa: E402
+from savesync.discovery import DiscoveryService  # noqa: E402
+from savesync.gamedb import GameDB  # noqa: E402
+from savesync.pairing import PairingManager  # noqa: E402
+from savesync.protocol import PeerUnavailable, ProtocolError  # noqa: E402
+from savesync.provider import GameProvider  # noqa: E402
+from savesync.server import SyncServer  # noqa: E402
+from savesync.state import DEFAULT_PORT, Store  # noqa: E402
+from savesync.syncengine import SyncEngine  # noqa: E402
+from savesync.util import slugify  # noqa: E402
+from savesync.version import VERSION  # noqa: E402
+
+# Frontend event names.
+EVT_PEERS = "savesync_peers_changed"
+EVT_SYNC = "savesync_sync_event"
+EVT_CONFLICT = "savesync_conflict"
+
+
+def _settings_dir() -> Path:
+    return Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "/tmp/savesync"))
+
+
+def _runtime_dir() -> Path:
+    return Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "/tmp/savesync-runtime"))
+
+
+class Plugin:
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def _main(self):
+        decky.logger.info("Local Saves Sync %s starting", VERSION)
+
+        self.settings_dir = _settings_dir()
+        self.runtime_dir = _runtime_dir()
+        self.settings_dir.mkdir(parents=True, exist_ok=True)
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        self.store = Store(self.settings_dir / "state.json", platform_name="linux")
+        self.db = GameDB.load(PLUGIN_DIR / "data" / "gamedb.json")
+        decky.logger.info("loaded %d game(s) from the save database", len(self.db))
+
+        self.provider = GameProvider(self.store, self.db, logger=decky.logger.info)
+        self.pairing = PairingManager()
+        self.server = SyncServer(
+            self.store,
+            self.provider,
+            self.pairing,
+            self.runtime_dir,
+            logger=decky.logger.info,
+            on_peer_paired=self._on_peer_paired,
+            on_remote_change=self._on_remote_change,
+        )
+        self.client = SyncClient(self.store, self.provider, self.runtime_dir, logger=decky.logger.info)
+        self.engine = SyncEngine(self.store, self.provider, self.client, logger=decky.logger.info)
+        self.discovery: Optional[DiscoveryService] = None
+
+        port = await self.server.start(int(self.store.get_setting("port", DEFAULT_PORT)))
+        if port != int(self.store.get_setting("port", DEFAULT_PORT)):
+            self.store.set_setting("port", port)
+
+        if self.store.get_setting("discovery_enabled", True):
+            await self._start_discovery()
+
+        decky.logger.info("Local Saves Sync ready on port %d", port)
+
+        # Keep the plugin task alive; Decky cancels it on unload.
+        while True:
+            await asyncio.sleep(3600)
+
+    async def _unload(self):
+        decky.logger.info("Local Saves Sync unloading")
+        if getattr(self, "discovery", None):
+            await self.discovery.stop()
+        if getattr(self, "server", None):
+            await self.server.stop()
+
+    async def _uninstall(self):
+        decky.logger.info("Local Saves Sync uninstalled")
+
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
+
+    async def _start_discovery(self):
+        self.discovery = DiscoveryService(
+            device_id=self.store.device_id,
+            device_name=self.store.device_name,
+            platform="linux",
+            api_port=self.server.port,
+            version=VERSION,
+            on_change=self._on_peers_changed,
+            logger=decky.logger.info,
+        )
+        await self.discovery.start()
+
+    def _on_peers_changed(self):
+        asyncio.create_task(decky.emit(EVT_PEERS))
+
+    def _on_peer_paired(self, peer: Dict[str, Any]):
+        asyncio.create_task(decky.emit(EVT_PEERS))
+        asyncio.create_task(
+            decky.emit(EVT_SYNC, "paired", peer.get("name", ""), "")
+        )
+
+    def _on_remote_change(self, game_key: str, peer_name: str):
+        asyncio.create_task(decky.emit(EVT_SYNC, "received", peer_name, game_key))
+
+    def _live_peer(self, device_id: str) -> Dict[str, Any]:
+        """A stored peer, with its address refreshed from discovery.
+
+        The stored address goes stale whenever DHCP hands the PC a new lease, so
+        a live sighting always wins.
+        """
+        peer = self.store.get_peer(device_id)
+        if peer is None:
+            raise ProtocolError("that device is not paired with this one")
+        if self.discovery:
+            seen = self.discovery.get(device_id)
+            if seen is not None:
+                peer["address"] = seen.address
+                peer["port"] = seen.port
+        if not peer.get("address"):
+            raise PeerUnavailable(f"{peer.get('name', 'That device')} is not on the network")
+        return peer
+
+    @staticmethod
+    def _error(exc: Exception) -> Dict[str, Any]:
+        return {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
+
+    # ------------------------------------------------------------------
+    # Status and settings
+    # ------------------------------------------------------------------
+
+    async def get_status(self) -> Dict[str, Any]:
+        discovered = []
+        if self.discovery:
+            paired_ids = set(self.store.peers)
+            for peer in self.discovery.peers():
+                payload = peer.to_dict()
+                payload["is_paired"] = peer.device_id in paired_ids
+                discovered.append(payload)
+
+        session = self.pairing.session
+        return {
+            "ok": True,
+            "version": VERSION,
+            "device_id": self.store.device_id,
+            "device_name": self.store.device_name,
+            "platform": "linux",
+            "port": self.server.port,
+            "settings": self.store.settings,
+            "peers": [
+                {k: v for k, v in peer.items() if k != "token"}
+                for peer in self.store.peers.values()
+            ],
+            "discovered": discovered,
+            "pairing": session.to_dict() if session else None,
+            "database_size": len(self.db),
+        }
+
+    async def set_device_name(self, name: str) -> Dict[str, Any]:
+        self.store.device_name = name
+        if self.discovery:
+            self.discovery.device_name = self.store.device_name
+            self.discovery.send()
+        return {"ok": True, "device_name": self.store.device_name}
+
+    async def update_settings(self, values: Dict[str, Any]) -> Dict[str, Any]:
+        self.store.update_settings(values)
+
+        if "discovery_enabled" in values:
+            enabled = bool(values["discovery_enabled"])
+            if enabled and not self.discovery:
+                await self._start_discovery()
+            elif not enabled and self.discovery:
+                await self.discovery.stop()
+                self.discovery = None
+
+        return {"ok": True, "settings": self.store.settings}
+
+    # ------------------------------------------------------------------
+    # Games
+    # ------------------------------------------------------------------
+
+    async def get_games(self, refresh: bool = False) -> Dict[str, Any]:
+        try:
+            games = await asyncio.to_thread(self.provider.list_games, refresh)
+            return {"ok": True, "games": [game.to_dict() for game in games]}
+        except Exception as exc:
+            decky.logger.error("get_games failed: %s", traceback.format_exc())
+            return self._error(exc)
+
+    async def set_manual_path(self, game_key: str, path: str) -> Dict[str, Any]:
+        expanded = os.path.expanduser(path.strip()) if path else ""
+        if expanded and not Path(expanded).is_dir():
+            return {"ok": False, "error": f"{expanded} is not a folder on this device"}
+        self.store.set_manual_path(game_key, expanded)
+        self.provider.invalidate()
+        return {"ok": True, "game_key": game_key, "path": expanded}
+
+    async def set_game_enabled(self, game_key: str, enabled: bool) -> Dict[str, Any]:
+        self.store.set_game_enabled(game_key, enabled)
+        self.provider.invalidate()
+        return {"ok": True, "game_key": game_key, "enabled": enabled}
+
+    async def browse_folder(self, path: str) -> Dict[str, Any]:
+        """List subdirectories, so the UI can offer a folder picker."""
+        try:
+            target = Path(os.path.expanduser(path or "/home/deck"))
+            if not target.is_dir():
+                return {"ok": False, "error": f"{target} is not a folder"}
+            entries = sorted(
+                (child.name for child in target.iterdir() if child.is_dir()),
+                key=str.lower,
+            )
+            return {
+                "ok": True,
+                "path": str(target),
+                "parent": str(target.parent),
+                "directories": entries,
+            }
+        except OSError as exc:
+            return self._error(exc)
+
+    # ------------------------------------------------------------------
+    # Pairing
+    # ------------------------------------------------------------------
+
+    async def start_pairing(self) -> Dict[str, Any]:
+        session = self.pairing.start()
+        decky.logger.info("pairing window open for %d seconds", session.seconds_remaining)
+        return {"ok": True, "pairing": session.to_dict(), "port": self.server.port}
+
+    async def cancel_pairing(self) -> Dict[str, Any]:
+        self.pairing.cancel()
+        return {"ok": True}
+
+    async def pair_with(self, address: str, port: int, code: str) -> Dict[str, Any]:
+        """Pair with a device that is showing a code (the Windows app)."""
+        try:
+            peer = await self.client.pair(address, int(port), code)
+            asyncio.create_task(decky.emit(EVT_PEERS))
+            return {"ok": True, "peer": {k: v for k, v in peer.items() if k != "token"}}
+        except (PeerUnavailable, ProtocolError) as exc:
+            return self._error(exc)
+        except Exception as exc:
+            decky.logger.error("pair_with failed: %s", traceback.format_exc())
+            return self._error(exc)
+
+    async def unpair(self, device_id: str) -> Dict[str, Any]:
+        try:
+            peer = self.store.get_peer(device_id)
+            if peer is None:
+                return {"ok": False, "error": "not paired with that device"}
+            if self.discovery:
+                seen = self.discovery.get(device_id)
+                if seen:
+                    peer["address"], peer["port"] = seen.address, seen.port
+            await self.client.unpair(peer)
+            asyncio.create_task(decky.emit(EVT_PEERS))
+            return {"ok": True}
+        except Exception as exc:
+            return self._error(exc)
+
+    async def refresh_peers(self) -> Dict[str, Any]:
+        if self.discovery:
+            self.discovery.refresh()
+        return {"ok": True}
+
+    # ------------------------------------------------------------------
+    # Syncing
+    # ------------------------------------------------------------------
+
+    async def get_sync_status(self, device_id: str, game_key: str) -> Dict[str, Any]:
+        try:
+            peer = self._live_peer(device_id)
+            return {"ok": True, "status": await self.engine.status(peer, game_key)}
+        except (PeerUnavailable, ProtocolError) as exc:
+            return self._error(exc)
+
+    async def get_all_sync_status(self, device_id: str) -> Dict[str, Any]:
+        try:
+            peer = self._live_peer(device_id)
+            return {"ok": True, "statuses": await self.engine.status_all(peer)}
+        except (PeerUnavailable, ProtocolError) as exc:
+            return self._error(exc)
+
+    async def sync_game(
+        self, device_id: str, game_key: str, resolution: str = ""
+    ) -> Dict[str, Any]:
+        try:
+            peer = self._live_peer(device_id)
+            result = await self.engine.sync_game(peer, game_key, resolution or None)
+            if result.get("needs_user_choice") and not result.get("ok"):
+                await decky.emit(EVT_CONFLICT, game_key, result.get("app_name", ""))
+            else:
+                await decky.emit(
+                    EVT_SYNC, result.get("action", "none"), peer.get("name", ""), game_key
+                )
+            return {"ok": True, "result": result}
+        except (PeerUnavailable, ProtocolError) as exc:
+            return self._error(exc)
+        except Exception as exc:
+            decky.logger.error("sync_game failed: %s", traceback.format_exc())
+            return self._error(exc)
+
+    async def sync_all(self, device_id: str) -> Dict[str, Any]:
+        try:
+            peer = self._live_peer(device_id)
+            summary = await self.engine.sync_all(peer)
+            await decky.emit(
+                EVT_SYNC, "sync_all", peer.get("name", ""), str(len(summary["synced"]))
+            )
+            return {"ok": True, "summary": summary}
+        except (PeerUnavailable, ProtocolError) as exc:
+            return self._error(exc)
+        except Exception as exc:
+            decky.logger.error("sync_all failed: %s", traceback.format_exc())
+            return self._error(exc)
+
+    async def on_game_event(self, app_name: str, running: bool) -> Dict[str, Any]:
+        """Called by the frontend when a non-Steam game starts or stops.
+
+        Mirrors Steam Cloud: pull before you play, push when you are done.
+        """
+        setting = "auto_sync_on_game_launch" if running else "auto_sync_on_game_close"
+        if not self.store.get_setting(setting, True):
+            return {"ok": True, "skipped": "disabled"}
+
+        game_key = slugify(app_name)
+        entry = await asyncio.to_thread(self.provider.get, game_key, True)
+        if entry is None or not entry.is_resolved or not entry.enabled:
+            return {"ok": True, "skipped": "no save folder for this game"}
+
+        results: List[Dict[str, Any]] = []
+        for device_id in list(self.store.peers):
+            try:
+                peer = self._live_peer(device_id)
+            except (PeerUnavailable, ProtocolError):
+                continue  # That device is simply not around right now.
+            try:
+                outcome = await self.engine.sync_game(peer, game_key)
+                results.append(outcome)
+                if outcome.get("needs_user_choice") and not outcome.get("ok"):
+                    await decky.emit(EVT_CONFLICT, game_key, entry.app_name)
+                elif outcome.get("action") in (
+                    protocol.DIRECTION_UPLOAD,
+                    protocol.DIRECTION_DOWNLOAD,
+                ):
+                    await decky.emit(
+                        EVT_SYNC, outcome["action"], peer.get("name", ""), game_key
+                    )
+            except Exception as exc:
+                decky.logger.error("auto-sync of %s failed: %s", game_key, exc)
+
+        return {"ok": True, "game_key": game_key, "results": results}
+
+    # ------------------------------------------------------------------
+    # Backups
+    # ------------------------------------------------------------------
+
+    async def get_backups(self, game_key: str) -> Dict[str, Any]:
+        return {
+            "ok": True,
+            "backups": list_backups(self.runtime_dir / "backups", game_key),
+        }
+
+    async def restore_backup(self, game_key: str, backup_path: str) -> Dict[str, Any]:
+        """Roll a game's saves back to one of our own snapshots."""
+        from savesync.archive import apply_archive, backup_directory
+
+        try:
+            entry = await asyncio.to_thread(self.provider.get, game_key)
+            if entry is None or not entry.save_path:
+                return {"ok": False, "error": "no save folder resolved for this game"}
+
+            archive = Path(backup_path)
+            backup_root = (self.runtime_dir / "backups").resolve()
+            # Only ever restore from our own backup directory.
+            if not archive.resolve().is_relative_to(backup_root) or not archive.is_file():
+                return {"ok": False, "error": "unknown backup"}
+
+            await asyncio.to_thread(
+                backup_directory,
+                Path(entry.save_path),
+                self.runtime_dir / "backups",
+                game_key,
+                int(self.store.get_setting("backup_keep", 10)),
+            )
+            result = await asyncio.to_thread(
+                apply_archive, archive, Path(entry.save_path), True, None
+            )
+            self.provider.invalidate()
+            return {"ok": True, "written": result.written, "deleted": result.deleted}
+        except Exception as exc:
+            decky.logger.error("restore_backup failed: %s", traceback.format_exc())
+            return self._error(exc)
