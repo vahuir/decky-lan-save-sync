@@ -19,25 +19,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build with the Decky builder image
-        run: |
-          docker run --rm \
-            -v "${PWD}:/plugin" \
-            -v "${PWD}/out:/out" \
-            ghcr.io/steamdeckhomebrew/builder:latest
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
 
-      - name: Normalise the artifact name
-        run: |
-          mkdir -p release
-          # The builder names the zip after the plugin; settle on one stable name
-          # so the download link in the README never breaks.
-          cp out/*.zip release/decky-local-saves-sync.zip
-          ls -la release/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build the frontend
+        run: pnpm run build
+
+      - name: Package the plugin
+        run: scripts/package_plugin.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: plugin-zip
-          path: release/decky-local-saves-sync.zip
+          path: out/decky-local-saves-sync.zip
           if-no-files-found: error
 
   windows:

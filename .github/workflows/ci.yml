@@ -68,20 +68,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build with the Decky builder image
-        run: |
-          docker run --rm \
-            -v "${PWD}:/plugin" \
-            -v "${PWD}/out:/out" \
-            ghcr.io/steamdeckhomebrew/builder:latest
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
 
-      - name: Show the result
-        run: ls -la out/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
+
+      - name: Build the frontend
+        run: pnpm run build
+
+      - name: Package the plugin
+        run: scripts/package_plugin.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: decky-plugin
-          path: out/*.zip
+          path: out/decky-local-saves-sync.zip
           if-no-files-found: error
 
   windows:

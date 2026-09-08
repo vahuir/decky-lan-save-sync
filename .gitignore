@@ -15,3 +15,4 @@ windows/dist/
 *.log
 out/
 .venv/
+out/

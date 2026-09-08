@@ -139,17 +139,26 @@ def load_shortcuts(steam_root: Optional[Path] = None) -> List[Shortcut]:
     return shortcuts
 
 
-def resolve_prefix(shortcut: Shortcut, steam_root: Optional[Path] = None) -> Optional[Path]:
+def resolve_prefix(
+    shortcut: Shortcut,
+    steam_root: Optional[Path] = None,
+    libraries: Optional[List[Path]] = None,
+) -> Optional[Path]:
     """Find the Proton prefix belonging to a shortcut.
 
     Tries each candidate app id against every Steam library, since the prefix
     lands in whichever library the game was installed to (SD card included).
-    """
-    steam_root = steam_root or find_steam_root()
-    if steam_root is None:
-        return None
 
-    libraries = find_library_folders(steam_root)
+    ``libraries`` lets a caller resolving many shortcuts enumerate the libraries
+    once: doing it per shortcut re-parses libraryfolders.vdf and re-walks
+    /run/media for every game on the device.
+    """
+    if libraries is None:
+        steam_root = steam_root or find_steam_root()
+        if steam_root is None:
+            return None
+        libraries = find_library_folders(steam_root)
+
     for app_id in shortcut.app_id_candidates or [shortcut.app_id]:
         for library in libraries:
             prefix = library / "steamapps" / "compatdata" / str(app_id) / "pfx"

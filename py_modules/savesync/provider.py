@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from . import paths
+from .paths import find_library_folders
 from .gamedb import GameDB, SaveCandidate, resolve_save_locations
 from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest
 from .shortcuts import Shortcut, load_shortcuts, resolve_prefix
@@ -85,6 +86,7 @@ class GameProvider:
         self._cache: List[GameEntry] = []
         self._cache_time = 0.0
         self._steam_root: Optional[Path] = None
+        self._libraries: Optional[List[Path]] = None
 
     def _log(self, message: str) -> None:
         if self._logger:
@@ -100,6 +102,7 @@ class GameProvider:
         self._cache = []
         self._cache_time = 0.0
         self._steam_root = None
+        self._libraries = None
 
     # -- enumeration -------------------------------------------------------
 
@@ -120,7 +123,7 @@ class GameProvider:
         if paths.is_windows():
             roots = paths.windows_profile_roots()
         else:
-            prefix = resolve_prefix(shortcut, self.steam_root)
+            prefix = resolve_prefix(shortcut, self.steam_root, self._libraries)
             if prefix is None:
                 # No Proton prefix yet: the game has never been launched here,
                 # so there is nothing to sync from this device.
@@ -158,7 +161,12 @@ class GameProvider:
         if not refresh and self._cache and (now - self._cache_time) < CACHE_TTL:
             return self._cache
 
-        shortcuts = load_shortcuts(self.steam_root)
+        # Enumerate Steam libraries once for this whole sweep rather than
+        # re-walking the filesystem for every shortcut.
+        root = self.steam_root
+        self._libraries = find_library_folders(root) if root else []
+
+        shortcuts = load_shortcuts(root)
         seen: Dict[str, GameEntry] = {}
         for shortcut in shortcuts:
             # The same game can be added under several Steam users; keep the

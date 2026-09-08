@@ -1,5 +1,7 @@
 # Local Saves Sync
 
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/danielcamilo)
+
 Sync the save files of **non-Steam games** between a SteamOS/Linux handheld and
 a Windows PC, over your local network.
 
@@ -156,6 +158,17 @@ Add an entry to [`data/gamedb.json`](data/gamedb.json), keyed by the slugified
 game name, with paths written using the placeholders listed at the top of that
 file. Keep the keys alphabetical — `tests/test_gamedb.py` enforces the format.
 
-## Licence
+## Support
 
-BSD-3-Clause. See [LICENSE](LICENSE).
+This plugin is free and open source, and it will stay that way. If it saved your
+run because you left the save on the other device, you can buy me a coffee — it is
+genuinely appreciated and it keeps the updates coming ☕
+
+[![Buy me a coffee at ko-fi.com](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/danielcamilo)
+
+Starring the repo, reporting a bug or adding a game to the save database helps just
+as much — and costs nothing.
+
+## License
+
+BSD 3-Clause — see [LICENSE](LICENSE). Built on the [Decky plugin template](https://github.com/SteamDeckHomebrew/decky-plugin-template).
