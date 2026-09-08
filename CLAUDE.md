@@ -1,0 +1,135 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A Decky Loader plugin (SteamOS/Linux handheld) plus a Windows tray companion that sync
+**non-Steam game** saves over the LAN. Steam Cloud covers Steam games; non-Steam shortcuts
+are the entire point.
+
+## Commands
+
+```bash
+# Frontend (Decky panel)
+pnpm install
+pnpm run build          # rollup -> dist/index.js
+pnpm run watch
+pnpm run typecheck      # tsc --noEmit
+
+# Python (both devices share the same core)
+python -m pip install aiohttp
+python -m unittest discover -s tests -v
+python -m unittest tests.test_manifest -v                        # one module
+python -m unittest tests.test_manifest.DecisionTests.test_fast_forward_upload  # one test
+
+# Package the Decky zip (needs dist/index.js built first) -> out/decky-local-saves-sync.zip
+scripts/package_plugin.sh
+
+# Windows companion from source — run from the repo root so py_modules is importable
+python -m savesync_win --console
+
+# Build SaveSync.exe (Windows only)
+pip install -r windows/requirements-build.txt
+pyinstaller windows/SaveSync.spec --noconfirm --clean
+```
+
+CI additionally runs `python -m compileall -q main.py py_modules windows` and tests against
+Python 3.11 (SteamOS) and 3.12 (the Windows build). Keep the code working on both.
+
+## Architecture
+
+### The shared core is load-bearing
+
+`py_modules/savesync/` is imported **verbatim** by both sides: `main.py` (Decky backend) adds
+`py_modules` to `sys.path`, and `windows/SaveSync.spec` pulls the same directory into the
+executable. This is deliberate — the two devices cannot drift apart on protocol. Never add a
+Decky-specific or Windows-specific import to `savesync/` at import time; platform differences
+belong behind `savesync/paths.py`.
+
+Both devices run the *same* `SyncServer` and `SyncClient`, so either side can initiate a sync.
+
+### The placeholder trick
+
+Proton's `drive_c/users/steamuser` mirrors a Windows user profile. So one `data/gamedb.json`
+entry written with Windows placeholders (`<winAppData>/Balatro`) resolves on **both** platforms:
+against the real profile on Windows, against the prefix on Linux. `paths.windows_profile_roots()`
+and `paths.prefix_profile_roots()` are the two halves of that table; `expand_template()` applies it.
+Understanding this makes the rest of the codebase read easily.
+
+### Resolution chain (how a game becomes a syncable folder)
+
+`shortcuts.py` (parse `shortcuts.vdf`, locate the Proton prefix, honouring `STEAM_COMPAT_DATA_PATH`
+in launch options) → `gamedb.py` (curated DB first, then a heuristic scan of the standard save roots)
+→ `provider.py` (`GameEntry` list, 30s cache). Everything downstream — server, client, engine —
+works with `GameEntry` and never branches on platform again.
+
+Games are matched across devices by `game_key` = `slugify(shortcut name)`. The same shortcut name
+on both devices must produce the same key; that is the whole matching mechanism.
+
+### When the curated database misses
+
+`wikidb.py` is the fallback: it reads PCGamingWiki's `{{Game data/saves|...}}`
+templates and rewrites them into our own placeholders, so a looked-up game resolves
+identically to a curated one. Three invariants hold it together, and each has a test:
+
+- **The network is never in the resolution path.** `resolve_save_locations` reads only
+  the cache (`WikiCache.as_db()`); fetching happens in `lookup_missing_online` /
+  `lookup_online`, which callers run off the critical path via `asyncio.to_thread`.
+- **A path that expands to a profile root is refused**, and per-user (`{{P|uid}}`) or
+  wildcard segments truncate to the parent. Syncing all of `AppData` would be a disaster,
+  and an account-id folder differs between builds.
+- **Nothing fetched is redistributed.** The cache is per-device (`wikicache.json` beside
+  `state.json`); `data/gamedb.json` stays hand-written. PCGamingWiki's text is CC BY-NC-SA,
+  which is why the manifest was never vendored in the first place.
+
+Misses are cached too (shorter TTL) so an obscure shortcut does not cost a request every
+sweep. `template_to_path` is the function to read first.
+
+### Sync decision
+
+`manifest.py` builds a content hash manifest whose `digest` **deliberately excludes mtimes** (a
+transfer rewrites timestamps on the receiving side and must not read as a change). `manifest.decide()`
+compares local vs remote vs the ancestor digest recorded by `state.py` at the last successful sync,
+yielding `in_sync` / `upload` / `download` / `conflict` / `local_only` / `remote_only` / `empty`.
+A conflict writes nothing until the user picks a side, which re-runs as a forced upload/download.
+
+`syncengine.py` owns orchestration and holds a per-game `asyncio.Lock` — the auto-on-close path and
+a manual tap would otherwise interleave writes. Note the `refresh` flag: `list_games(refresh=True)`
+re-parses shortcuts and re-runs the heuristic for every game, so batch callers sweep once and pass
+`refresh=False` per game.
+
+### Archive safety
+
+`archive.py` treats incoming tarballs as hostile: unpack to a staging directory beside the target,
+validate every member (no absolute paths, no `..`, no links, no device nodes), back up the live
+save to `runtime/backups/<game>/<timestamp>.tar.gz`, then move into place. A rejected archive must
+leave the live save untouched. Do not weaken this path.
+
+### Wire protocol
+
+Documented in [docs/PROTOCOL.md](docs/PROTOCOL.md) — keep it in sync with `protocol.py`, `server.py`
+and `client.py`. UDP 42138 discovery, TCP 42137 authenticated sync API, TCP 42139 the Windows-only
+local UI bound to 127.0.0.1 (never network-facing). Bump `PROTOCOL_VERSION` in
+`py_modules/savesync/version.py` only for backwards-incompatible wire changes; peers refuse to sync
+across a mismatch.
+
+### Frontend
+
+`src/index.tsx` renders the Decky panel; `src/api.ts` is the typed mirror of `main.py`'s `Plugin`
+methods (add a backend method → add its `callable` here and its types in `src/types.ts`).
+`src/steam.ts` touches undocumented Steam globals (`appStore`, `SteamClient`) to detect games
+starting/stopping — every lookup there is guarded so a Valve change degrades auto-sync instead of
+breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync_event` and
+`savesync_conflict` events; the names are duplicated in `main.py` and `src/index.tsx`.
+
+## Conventions
+
+- `data/gamedb.json`: keys are slugified game names, kept **alphabetical**, paths use forward
+  slashes and start with a known placeholder. `tests/test_gamedb.py` enforces all of this.
+- Tests are stdlib `unittest` (no pytest dependency) and each inserts `py_modules` on `sys.path`.
+  `tests/test_integration.py` stands up two full devices over loopback and moves real saves.
+- `scripts/package_plugin.sh` assembles the zip file-by-file rather than copying the repo; a new
+  runtime file (data, module) must be added there or it will not ship.
+- Version lives in `py_modules/savesync/version.py` and `package.json`; a `v*` tag triggers the
+  release workflow, which publishes both the plugin zip and `SaveSync.exe`.
