@@ -42,6 +42,7 @@ hiddenimports = [
     "savesync.util",
     "savesync.vdf",
     "savesync.version",
+    "savesync.wikidb",
 ]
 
 a = Analysis(

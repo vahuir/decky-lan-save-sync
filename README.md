@@ -50,6 +50,27 @@ Games that are not in the database are found by scanning the prefix for a folder
 matching the shortcut's name, skipping caches, logs and crash dumps. Anything
 still unresolved can be pointed at the right folder by hand.
 
+## Games the database has never heard of
+
+No hand-written list keeps up with what people actually play, so a game that
+resolves to nothing gets looked up on [PCGamingWiki](https://www.pcgamingwiki.com)
+and cached on the device that asked. The wiki's save locations are translated
+into the same placeholders the shipped database uses, so a looked-up game
+resolves on both sides exactly like a curated one.
+
+Per-account and wildcard folders (`.../Steam/76561198.../SaveGames`) are trimmed
+back to the game's own folder, and a path that would expand to a whole profile
+directory is refused outright — syncing all of `AppData` is never the answer.
+
+Lookups stay out of the way: resolution itself only ever reads the cache, so the
+plugin is exactly as fast and as offline-capable as before. Fetching happens in
+the background at startup, once before auto-syncing a game nothing could place,
+and on demand from a game's options. Turn it off in the settings if you would
+rather stay entirely offline.
+
+Nothing fetched is redistributed — the cache lives on your device, and
+`data/gamedb.json` stays hand-written.
+
 ## Conflict handling
 
 Every sync records the manifest of what both devices agreed on. Next time, the
@@ -119,6 +140,7 @@ main.py                  Decky plugin backend
 src/                     Decky plugin frontend (TypeScript + React)
 py_modules/savesync/     shared core, used unchanged by BOTH devices
 data/gamedb.json         curated save locations
+py_modules/savesync/wikidb.py   PCGamingWiki fallback and its on-device cache
 windows/savesync_win/    Windows companion (tray + local web interface)
 windows/SaveSync.spec    PyInstaller build
 tests/                   test suite

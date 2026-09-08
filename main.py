@@ -35,6 +35,7 @@ from savesync.state import DEFAULT_PORT, Store  # noqa: E402
 from savesync.syncengine import SyncEngine  # noqa: E402
 from savesync.util import slugify  # noqa: E402
 from savesync.version import VERSION  # noqa: E402
+from savesync.wikidb import WikiCache  # noqa: E402
 
 # Frontend event names.
 EVT_PEERS = "savesync_peers_changed"
@@ -67,7 +68,10 @@ class Plugin:
         self.db = GameDB.load(PLUGIN_DIR / "data" / "gamedb.json")
         decky.logger.info("loaded %d game(s) from the save database", len(self.db))
 
-        self.provider = GameProvider(self.store, self.db, logger=decky.logger.info)
+        self.wiki = WikiCache(self.settings_dir / "wikicache.json", logger=decky.logger.info)
+        self.provider = GameProvider(
+            self.store, self.db, logger=decky.logger.info, wiki=self.wiki
+        )
         self.pairing = PairingManager()
         self.server = SyncServer(
             self.store,
@@ -90,6 +94,11 @@ class Plugin:
             await self._start_discovery()
 
         decky.logger.info("Local Saves Sync ready on port %d", port)
+
+        # Fill in the games the shipped database misses, off the critical path:
+        # resolution itself only ever reads the cache, so nothing waits on this.
+        if self.store.get_setting("wiki_lookup_enabled", True):
+            asyncio.create_task(self._wiki_sweep())
 
         # Keep the plugin task alive; Decky cancels it on unload.
         while True:
@@ -120,6 +129,15 @@ class Plugin:
             logger=decky.logger.info,
         )
         await self.discovery.start()
+
+    async def _wiki_sweep(self) -> None:
+        """Look up unresolved games on PCGamingWiki, quietly and in the background."""
+        try:
+            resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
+            if resolved:
+                decky.logger.info("found %d game(s) via PCGamingWiki", len(resolved))
+        except Exception:
+            decky.logger.error("wiki sweep failed: %s", traceback.format_exc())
 
     def _on_peers_changed(self):
         asyncio.create_task(decky.emit(EVT_PEERS))
@@ -184,6 +202,7 @@ class Plugin:
             "discovered": discovered,
             "pairing": session.to_dict() if session else None,
             "database_size": len(self.db),
+            "wiki_cache_size": len(self.wiki),
         }
 
     async def set_device_name(self, name: str) -> Dict[str, Any]:
@@ -230,6 +249,21 @@ class Plugin:
         self.store.set_game_enabled(game_key, enabled)
         self.provider.invalidate()
         return {"ok": True, "game_key": game_key, "enabled": enabled}
+
+    async def lookup_online(self, game_key: str = "") -> Dict[str, Any]:
+        """Ask PCGamingWiki where a game keeps its saves.
+
+        With no ``game_key`` this sweeps every game nothing else resolved.
+        """
+        try:
+            if game_key:
+                found = await asyncio.to_thread(self.provider.lookup_online, game_key)
+                return {"ok": True, "resolved": [game_key] if found else []}
+            resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
+            return {"ok": True, "resolved": resolved}
+        except Exception as exc:
+            decky.logger.error("lookup_online failed: %s", traceback.format_exc())
+            return self._error(exc)
 
     async def browse_folder(self, path: str) -> Dict[str, Any]:
         """List subdirectories, so the UI can offer a folder picker."""
@@ -357,6 +391,18 @@ class Plugin:
 
         game_key = slugify(app_name)
         entry = await asyncio.to_thread(self.provider.get, game_key, True)
+
+        if (
+            entry is not None
+            and entry.enabled
+            and not entry.is_resolved
+            and self.store.get_setting("wiki_lookup_enabled", True)
+        ):
+            # The game we are about to sync is not in the shipped database.
+            # Spend one lookup on it now rather than silently skipping it.
+            if await asyncio.to_thread(self.provider.lookup_online, game_key):
+                entry = await asyncio.to_thread(self.provider.get, game_key, True)
+
         if entry is None or not entry.is_resolved or not entry.enabled:
             return {"ok": True, "skipped": "no save folder for this game"}
 

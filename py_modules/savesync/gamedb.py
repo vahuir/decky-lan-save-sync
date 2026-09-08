@@ -239,8 +239,15 @@ def db_candidates(
     entry: Dict,
     roots: Dict[str, Path],
     install_dir: Optional[Path],
+    source: str = "db",
+    confidence: float = 0.98,
 ) -> List[SaveCandidate]:
-    """Expand the curated DB entry's templates for this device."""
+    """Expand a DB entry's templates for this device.
+
+    ``source`` distinguishes the curated database from an entry looked up on
+    PCGamingWiki, which is trusted slightly less: it is machine-translated from
+    a page that documents whichever build the editor happened to own.
+    """
     candidates: List[SaveCandidate] = []
     for save in entry.get("saves", []) or []:
         template = save.get("path") if isinstance(save, dict) else save
@@ -253,8 +260,8 @@ def db_candidates(
             _annotate(
                 SaveCandidate(
                     path=str(expanded),
-                    source="db",
-                    confidence=0.98,
+                    source=source,
+                    confidence=confidence,
                     label=str(template),
                 )
             )
@@ -269,8 +276,15 @@ def resolve_save_locations(
     roots: Dict[str, Path],
     install_dir: Optional[Path] = None,
     manual_override: Optional[str] = None,
+    wiki_db: Optional[GameDB] = None,
 ) -> List[SaveCandidate]:
-    """Full resolution chain: manual override > curated DB > heuristics."""
+    """Full resolution chain: manual override > curated DB > wiki cache > heuristics.
+
+    ``wiki_db`` is the device's PCGamingWiki cache (see :mod:`savesync.wikidb`).
+    It is consulted for games the curated database misses, and also *after* a
+    curated entry that resolved to nothing on disk - that is exactly the case
+    where our hand-written path has gone stale.
+    """
     if manual_override:
         return [
             _annotate(
@@ -283,14 +297,28 @@ def resolve_save_locations(
             )
         ]
 
+    candidates: List[SaveCandidate] = []
+
     entry = db.lookup(game_key)
     if entry:
-        candidates = db_candidates(entry, roots, install_dir)
-        existing = [c for c in candidates if c.exists]
-        if existing:
-            return existing
-        # DB entry known but nothing on disk yet - still offer it, and fall back
-        # to heuristics in case this build stores saves elsewhere.
-        return candidates + heuristic_candidates(game_name, roots)
+        candidates.extend(db_candidates(entry, roots, install_dir))
 
-    return heuristic_candidates(game_name, roots)
+    if wiki_db is not None:
+        wiki_entry = wiki_db.lookup(game_key)
+        if wiki_entry:
+            known = {c.path for c in candidates}
+            candidates.extend(
+                c
+                for c in db_candidates(
+                    wiki_entry, roots, install_dir, source="wiki", confidence=0.9
+                )
+                if c.path not in known
+            )
+
+    existing = [c for c in candidates if c.exists]
+    if existing:
+        return existing
+
+    # Nothing on disk yet - still offer what we know, and fall back to the
+    # heuristic in case this build stores its saves somewhere else entirely.
+    return candidates + heuristic_candidates(game_name, roots)

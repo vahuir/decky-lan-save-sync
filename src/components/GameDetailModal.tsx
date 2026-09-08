@@ -7,7 +7,7 @@ import {
   ToggleField,
 } from "@decky/ui";
 import { useEffect, useState } from "react";
-import { getBackups, restoreBackup, setGameEnabled, setManualPath } from "../api";
+import { getBackups, lookupOnline, restoreBackup, setGameEnabled, setManualPath } from "../api";
 import { confidenceLabel, humanSize, relativeTime } from "../format";
 import type { Backup, Game } from "../types";
 
@@ -44,6 +44,21 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
     onChanged();
   };
 
+  const lookUp = async () => {
+    setBusy(true);
+    setMessage("Asking PCGamingWiki…");
+    const res = await lookupOnline(game.game_key);
+    setBusy(false);
+    if (!res.ok) {
+      setMessage(res.error);
+    } else if (res.resolved.length > 0) {
+      setMessage("Found a save folder. Close and reopen this game to see it.");
+    } else {
+      setMessage("PCGamingWiki has nothing usable for this game. Pick the folder by hand instead.");
+    }
+    onChanged();
+  };
+
   const restore = async (backup: Backup) => {
     setBusy(true);
     const res = await restoreBackup(game.game_key, backup.path);
@@ -71,6 +86,13 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
               {game.file_count} file{game.file_count === 1 ? "" : "s"} ·{" "}
               {humanSize(game.total_size)} · changed {relativeTime(game.newest_mtime)}
             </div>
+          </PanelSectionRow>
+        )}
+        {!game.is_resolved && (
+          <PanelSectionRow>
+            <DialogButton disabled={busy} onClick={lookUp}>
+              Look up on PCGamingWiki
+            </DialogButton>
           </PanelSectionRow>
         )}
         <PanelSectionRow>

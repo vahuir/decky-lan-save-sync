@@ -32,8 +32,9 @@ from savesync.state import DEFAULT_PORT, Store
 from savesync.syncengine import SyncEngine
 from savesync.util import slugify
 from savesync.version import VERSION
+from savesync.wikidb import WikiCache
 
-from .paths_win import bundled, log_file, runtime_dir, state_file
+from .paths_win import bundled, data_dir, log_file, runtime_dir, state_file
 
 UI_PORT = 42139
 LOG = logging.getLogger("savesync")
@@ -55,7 +56,8 @@ class SaveSyncApp:
     def __init__(self) -> None:
         self.store = Store(state_file(), platform_name="windows")
         self.db = GameDB.load(bundled("data/gamedb.json"))
-        self.provider = GameProvider(self.store, self.db, logger=LOG.info)
+        self.wiki = WikiCache(data_dir() / "wikicache.json", logger=LOG.info)
+        self.provider = GameProvider(self.store, self.db, logger=LOG.info, wiki=self.wiki)
         self.pairing = PairingManager()
         self.runtime = runtime_dir()
 
@@ -95,6 +97,19 @@ class SaveSyncApp:
         LOG.info("ready - sync on port %d, interface at http://127.0.0.1:%d",
                  self.server.port, self.ui_port)
 
+        # Games the shipped database misses get looked up in the background;
+        # resolution itself never waits on the network.
+        if self.store.get_setting("wiki_lookup_enabled", True):
+            asyncio.create_task(self._wiki_sweep())
+
+    async def _wiki_sweep(self) -> None:
+        try:
+            resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
+            if resolved:
+                LOG.info("found %d game(s) via PCGamingWiki", len(resolved))
+        except Exception as exc:
+            LOG.warning("wiki sweep failed: %s", exc)
+
     async def stop(self) -> None:
         LOG.info("shutting down")
         if self.discovery:
@@ -126,6 +141,7 @@ class SaveSyncApp:
         app.router.add_post("/api/settings", self._ui_settings)
         app.router.add_get("/api/sync-status", self._ui_sync_status)
         app.router.add_get("/api/backups", self._ui_backups)
+        app.router.add_post("/api/lookup-online", self._ui_lookup_online)
         app.router.add_post("/api/quit", self._ui_quit)
 
         self._ui_runner = web.AppRunner(app, access_log=None)
@@ -142,6 +158,19 @@ class SaveSyncApp:
     async def _ui_index(self, request: web.Request) -> web.Response:
         html = bundled("windows/savesync_win/webui/index.html")
         return web.Response(text=html.read_text(encoding="utf-8"), content_type="text/html")
+
+    async def _ui_lookup_online(self, request: web.Request) -> web.Response:
+        """Look a game up on PCGamingWiki; no body means every unresolved one."""
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        game_key = (body or {}).get("game_key", "")
+        if game_key:
+            found = await asyncio.to_thread(self.provider.lookup_online, game_key)
+            return web.json_response({"resolved": [game_key] if found else []})
+        resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
+        return web.json_response({"resolved": resolved})
 
     def _live_peer(self, device_id: str) -> Dict[str, Any]:
         peer = self.store.get_peer(device_id)
@@ -179,6 +208,7 @@ class SaveSyncApp:
                 "discovered": discovered,
                 "pairing": session.to_dict() if session else None,
                 "database_size": len(self.db),
+                "wiki_cache_size": len(self.wiki),
             }
         )
 

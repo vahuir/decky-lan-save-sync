@@ -2,7 +2,7 @@
 
 export interface SaveCandidate {
   path: string;
-  source: "manual" | "db" | "heuristic";
+  source: "manual" | "db" | "wiki" | "heuristic";
   confidence: number;
   label: string;
   exists: boolean;
@@ -71,6 +71,7 @@ export interface Settings {
   auto_sync_on_game_close: boolean;
   auto_sync_on_game_launch: boolean;
   discovery_enabled: boolean;
+  wiki_lookup_enabled: boolean;
   backup_keep: number;
   delete_extraneous: boolean;
   notify_on_sync: boolean;
@@ -88,6 +89,8 @@ export interface Status {
   discovered: DiscoveredPeer[];
   pairing: PairingSession | null;
   database_size: number;
+  /** Games looked up on PCGamingWiki and cached on this device. */
+  wiki_cache_size: number;
 }
 
 /** Mirrors savesync.manifest state constants. */

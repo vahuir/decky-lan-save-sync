@@ -45,6 +45,14 @@ export function SettingsSection({ status, onChanged }: Props) {
       </PanelSectionRow>
       <PanelSectionRow>
         <ToggleField
+          label="Look up unknown games online"
+          description="Asks PCGamingWiki where a game keeps its saves when the built-in database does not know it. Results are cached on this device."
+          checked={settings.wiki_lookup_enabled}
+          onChange={(value) => update({ wiki_lookup_enabled: value })}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ToggleField
           label="Mirror deletions"
           description="Remove save files here that no longer exist on the other device."
           checked={settings.delete_extraneous}
@@ -67,6 +75,7 @@ export function SettingsSection({ status, onChanged }: Props) {
         <div style={{ fontSize: "0.72em", opacity: 0.55, paddingTop: "6px" }}>
           {status.device_name} · v{status.version} · port {status.port} ·{" "}
           {status.database_size} games in the save database
+          {status.wiki_cache_size > 0 && ` · ${status.wiki_cache_size} looked up online`}
         </div>
       </PanelSectionRow>
     </PanelSection>

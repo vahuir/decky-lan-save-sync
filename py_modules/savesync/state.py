@@ -25,6 +25,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "auto_sync_on_game_close": True,
     "auto_sync_on_game_launch": True,
     "discovery_enabled": True,
+    "wiki_lookup_enabled": True,
     "backup_keep": 10,
     "delete_extraneous": True,
     "notify_on_sync": True,

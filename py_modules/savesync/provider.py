@@ -85,9 +85,15 @@ class GameProvider:
         store,
         db: GameDB,
         logger: Optional[Callable[[str], None]] = None,
+        wiki=None,
     ):
         self.store = store
         self.db = db
+        #: Optional :class:`savesync.wikidb.WikiCache`. Read from during
+        #: resolution, written to only by :meth:`lookup_online`, so a sweep
+        #: never waits on the network.
+        self.wiki = wiki
+        self._wiki_db = None
         self._logger = logger
         self._cache: List[GameEntry] = []
         self._cache_time = 0.0
@@ -153,6 +159,7 @@ class GameProvider:
             roots=roots,
             install_dir=install_dir,
             manual_override=game_state.get("manual_path") or None,
+            wiki_db=self._wiki_db,
         )
         entry.candidates = candidates
 
@@ -179,6 +186,9 @@ class GameProvider:
         # re-walking the filesystem for every shortcut.
         root = self.steam_root
         self._libraries = find_library_folders(root) if root else []
+        # Snapshot the wiki cache once for the whole sweep rather than
+        # rebuilding the index for every shortcut.
+        self._wiki_db = self.wiki.as_db() if self.wiki is not None else None
 
         shortcuts = load_shortcuts(root)
         seen: Dict[str, GameEntry] = {}
@@ -200,6 +210,51 @@ class GameProvider:
             if entry.game_key == game_key:
                 return entry
         return None
+
+    # -- online lookup -----------------------------------------------------
+
+    def lookup_online(self, game_key: str) -> bool:
+        """Ask PCGamingWiki about one game. Blocking - call it in a thread."""
+        if self.wiki is None:
+            return False
+        entry = self.get(game_key)
+        if entry is None:
+            return False
+        if not self.wiki.fetch(game_key, entry.app_name):
+            return False
+        self.invalidate()
+        return True
+
+    def lookup_missing_online(self, limit: int = 10) -> List[str]:
+        """Look up the games nothing else could resolve.
+
+        Returns the keys that gained a save location. Blocking, rate limited by
+        the client, and capped per pass so a library full of obscure shortcuts
+        cannot turn into a hundred requests in a row.
+        """
+        if self.wiki is None:
+            return []
+
+        pending = [
+            entry
+            for entry in self.list_games()
+            if entry.enabled and not entry.is_resolved and self.wiki.should_try(entry.game_key)
+        ]
+        if not pending:
+            return []
+
+        self._log(f"looking up {min(len(pending), limit)} unresolved game(s) online")
+        resolved: List[str] = []
+        for entry in pending[:limit]:
+            try:
+                if self.wiki.fetch(entry.game_key, entry.app_name):
+                    resolved.append(entry.game_key)
+            except Exception as exc:  # a lookup must never break a sweep
+                self._log(f"lookup of {entry.app_name!r} failed: {exc}")
+
+        if resolved:
+            self.invalidate()
+        return resolved
 
     # -- manifests ---------------------------------------------------------
 

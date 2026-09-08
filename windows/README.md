@@ -39,6 +39,7 @@ Both devices must be on the same subnet.
 ```
 %LOCALAPPDATA%\LocalSavesSync\
 ├── state.json          device identity, paired devices, per-game sync records
+├── wikicache.json      save locations looked up on PCGamingWiki
 ├── savesync.log        rolling log
 └── runtime\
     └── backups\        pre-sync snapshots, one folder per game

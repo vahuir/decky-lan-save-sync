@@ -57,6 +57,7 @@ export function describeState(state: SyncState): StateStyle {
 export function confidenceLabel(source: string, confidence: number): string {
   if (source === "manual") return "Folder set by you";
   if (source === "db") return "From the save database";
+  if (source === "wiki") return "Looked up on PCGamingWiki";
   if (confidence >= 0.75) return "Auto-detected";
   return "Auto-detected (best guess)";
 }

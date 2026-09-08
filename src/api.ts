@@ -24,6 +24,9 @@ export const setManualPath =
   callable<[game_key: string, path: string], Result<{ path: string }>>("set_manual_path");
 export const setGameEnabled =
   callable<[game_key: string, enabled: boolean], Result<{ enabled: boolean }>>("set_game_enabled");
+/** Look one game up on PCGamingWiki, or every unresolved game when key is "". */
+export const lookupOnline =
+  callable<[game_key: string], Result<{ resolved: string[] }>>("lookup_online");
 export const browseFolder = callable<
   [path: string],
   Result<{ path: string; parent: string; directories: string[] }>
