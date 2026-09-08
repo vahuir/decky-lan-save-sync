@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-09-07",
+  "updated": "2026-09-08",
   "_comment": "Save locations for non-Steam games, written with Windows placeholders. On Windows these resolve against the real user profile; on Linux they resolve to the same location inside the game's Proton prefix (drive_c/users/steamuser/...). Games not listed here are still handled by the heuristic prefix scanner, and any game's folder can be overridden by hand in the plugin UI. Contributions welcome: keep entries alphabetical by key and prefer the narrowest folder that contains the saves.",
   "placeholders": {
     "<winAppData>": "AppData/Roaming",
@@ -35,6 +35,17 @@
       "saves": [
         {
           "path": "<winLocalAppData>/Celeste/Saves"
+        }
+      ]
+    },
+    "crash-bandicoot-4-its-about-time": {
+      "name": "Crash Bandicoot 4: It's About Time",
+      "aliases": [
+        "crash bandicoot 4"
+      ],
+      "saves": [
+        {
+          "path": "<winLocalAppData>/CrashBandicoot4/Saved/SaveGames"
         }
       ]
     },
@@ -86,6 +97,17 @@
         }
       ]
     },
+    "digimon-story-time-stranger": {
+      "name": "Digimon Story: Time Stranger",
+      "aliases": [
+        "digimon time stranger"
+      ],
+      "saves": [
+        {
+          "path": "<game>/gamedata/savedata"
+        }
+      ]
+    },
     "disco-elysium": {
       "name": "Disco Elysium",
       "saves": [
@@ -99,6 +121,30 @@
       "saves": [
         {
           "path": "<winDocuments>/Klei/DoNotStarveTogether"
+        }
+      ]
+    },
+    "dragon-quest-i-and-ii-hd-2d-remake": {
+      "name": "Dragon Quest I & II HD-2D Remake",
+      "aliases": [
+        "dragon quest 1 and 2 hd-2d remake",
+        "dq1 and 2 hd-2d remake"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/DRAGON QUEST I and II HD-2D Remake"
+        }
+      ]
+    },
+    "dragon-quest-iii-hd-2d-remake": {
+      "name": "Dragon Quest III HD-2D Remake",
+      "aliases": [
+        "dragon quest 3 hd-2d remake",
+        "dq3 hd-2d remake"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/DRAGON QUEST III HD-2D Remake"
         }
       ]
     },
@@ -118,6 +164,45 @@
         },
         {
           "path": "<winDocuments>/My Games/Dragon Quest VII Reimagined"
+        }
+      ]
+    },
+    "dragon-quest-xi": {
+      "name": "Dragon Quest XI: Echoes of an Elusive Age",
+      "aliases": [
+        "dq11",
+        "dragon quest 11"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/DRAGON QUEST XI/Saved/SaveGames"
+        }
+      ]
+    },
+    "dragon-quest-xi-s-definitive-edition": {
+      "name": "Dragon Quest XI S - Definitive Edition",
+      "aliases": [
+        "dragon quest xi s",
+        "dq11s",
+        "dragon quest 11 s"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/DRAGON QUEST XI S"
+        },
+        {
+          "path": "<winSavedGames>/DRAGON QUEST XI S"
+        }
+      ]
+    },
+    "eiyuden-chronicle-hundred-heroes": {
+      "name": "Eiyuden Chronicle: Hundred Heroes",
+      "aliases": [
+        "eiyuden chronicle"
+      ],
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/505 Games S_p_A/EiyudenChronicle"
         }
       ]
     },
@@ -148,6 +233,40 @@
         }
       ]
     },
+    "final-fantasy-x-x-2-hd-remaster": {
+      "name": "Final Fantasy X/X-2 HD Remaster",
+      "aliases": [
+        "ffx x-2 hd remaster",
+        "final fantasy 10 hd remaster"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/SQUARE ENIX/FINAL FANTASY X&X-2 HD Remaster"
+        }
+      ]
+    },
+    "gears-of-war-reloaded": {
+      "name": "Gears of War: Reloaded",
+      "aliases": [
+        "gow reloaded"
+      ],
+      "saves": [
+        {
+          "path": "<winLocalAppData>/Coalition/WarGame/SaveData"
+        }
+      ]
+    },
+    "ghost-of-tsushima-directors-cut": {
+      "name": "Ghost of Tsushima Director's Cut",
+      "aliases": [
+        "ghost of tsushima"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/Ghost of Tsushima DIRECTOR'S CUT"
+        }
+      ]
+    },
     "grand-theft-auto-v": {
       "name": "Grand Theft Auto V",
       "aliases": [
@@ -165,6 +284,17 @@
       "saves": [
         {
           "path": "<winSavedGames>/Hades"
+        }
+      ]
+    },
+    "hi-fi-rush": {
+      "name": "Hi-Fi RUSH",
+      "saves": [
+        {
+          "path": "<winSavedGames>/TangoGameworks/Hi-Fi RUSH (EGS)/Saved/SaveGames"
+        },
+        {
+          "path": "<winSavedGames>/TangoGameworks/Hi-Fi RUSH (STEAM)/Saved/SaveGames"
         }
       ]
     },
@@ -200,11 +330,38 @@
         }
       ]
     },
+    "kena-bridge-of-spirits": {
+      "name": "Kena: Bridge of Spirits",
+      "aliases": [
+        "kena"
+      ],
+      "saves": [
+        {
+          "path": "<winLocalAppData>/Kena/Saved/SaveGames"
+        }
+      ]
+    },
     "lethal-company": {
       "name": "Lethal Company",
       "saves": [
         {
           "path": "<winLocalAppDataLow>/ZeekerssRBLX/Lethal Company"
+        }
+      ]
+    },
+    "live-a-live": {
+      "name": "Live A Live",
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/LIVEALIVE"
+        }
+      ]
+    },
+    "metal-slug-tactics": {
+      "name": "Metal Slug Tactics",
+      "saves": [
+        {
+          "path": "<winLocalAppDataLow>/Leikir Studio/Metal Slug Tactics/Save"
         }
       ]
     },
@@ -220,11 +377,53 @@
         }
       ]
     },
+    "monster-hunter-stories": {
+      "name": "Monster Hunter Stories",
+      "aliases": [
+        "mh stories"
+      ],
+      "saves": [
+        {
+          "path": "<winAppData>/Goldberg SteamEmu Saves/2356560/remote"
+        }
+      ]
+    },
+    "monster-hunter-stories-2-wings-of-ruin": {
+      "name": "Monster Hunter Stories 2: Wings of Ruin",
+      "aliases": [
+        "monster hunter stories 2",
+        "mh stories 2"
+      ],
+      "saves": [
+        {
+          "path": "<winAppData>/Goldberg SteamEmu Saves/1277400/remote"
+        }
+      ]
+    },
     "noita": {
       "name": "Noita",
       "saves": [
         {
           "path": "<winLocalAppDataLow>/Nolla_Games_Noita"
+        }
+      ]
+    },
+    "octopath-traveler": {
+      "name": "Octopath Traveler",
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/Octopath_Traveler"
+        }
+      ]
+    },
+    "octopath-traveler-ii": {
+      "name": "Octopath Traveler II",
+      "aliases": [
+        "octopath traveler 2"
+      ],
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/Octopath_Traveler2"
         }
       ]
     },
@@ -314,6 +513,26 @@
         }
       ]
     },
+    "stellar-blade": {
+      "name": "Stellar Blade",
+      "saves": [
+        {
+          "path": "<winLocalAppData>/SB/Saved/SaveGames"
+        }
+      ]
+    },
+    "suikoden-i-and-ii-hd-remaster": {
+      "name": "Suikoden I & II HD Remaster",
+      "aliases": [
+        "suikoden 1 and 2 hd remaster",
+        "suikoden i and ii hd remaster gate rune and dunan unification wars"
+      ],
+      "saves": [
+        {
+          "path": "<game>/Save"
+        }
+      ]
+    },
     "terraria": {
       "name": "Terraria",
       "saves": [
@@ -334,6 +553,19 @@
         }
       ]
     },
+    "the-legend-of-zelda-twilight-princess-dusklight": {
+      "name": "The Legend of Zelda: Twilight Princess (Dusklight)",
+      "aliases": [
+        "dusklight",
+        "twilight princess dusklight",
+        "zelda twilight princess"
+      ],
+      "saves": [
+        {
+          "path": "<winAppData>/TwilitRealm/Dusklight"
+        }
+      ]
+    },
     "the-witcher-3-wild-hunt": {
       "name": "The Witcher 3: Wild Hunt",
       "aliases": [
@@ -342,6 +574,14 @@
       "saves": [
         {
           "path": "<winDocuments>/The Witcher 3/gamesaves"
+        }
+      ]
+    },
+    "triangle-strategy": {
+      "name": "Triangle Strategy",
+      "saves": [
+        {
+          "path": "<winDocuments>/My Games/TRIANGLE_STRATEGY"
         }
       ]
     },
@@ -361,11 +601,38 @@
         }
       ]
     },
+    "uncharted-legacy-of-thieves-collection": {
+      "name": "Uncharted: Legacy of Thieves Collection",
+      "aliases": [
+        "uncharted legacy of thieves"
+      ],
+      "saves": [
+        {
+          "path": "<winSavedGames>/Uncharted Legacy of Thieves Collection"
+        }
+      ]
+    },
     "undertale": {
       "name": "UNDERTALE",
       "saves": [
         {
           "path": "<winAppData>/UNDERTALE"
+        }
+      ]
+    },
+    "unleashed-recompiled": {
+      "name": "Unleashed Recompiled",
+      "aliases": [
+        "sonic unleashed recompiled",
+        "sonic unleashed",
+        "unleashedrecomp"
+      ],
+      "saves": [
+        {
+          "path": "<winAppData>/UnleashedRecomp/save"
+        },
+        {
+          "path": "<winAppData>/UnleashedRecomp/mlsave"
         }
       ]
     },
