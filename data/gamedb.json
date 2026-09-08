@@ -102,6 +102,25 @@
         }
       ]
     },
+    "dragon-quest-vii-reimagined": {
+      "name": "Dragon Quest VII Reimagined",
+      "aliases": [
+        "dragon quest 7 reimagined",
+        "dq7 reimagined",
+        "dqvii reimagined"
+      ],
+      "saves": [
+        {
+          "path": "<winLocalAppData>/DQ7R/Saved/SaveGames"
+        },
+        {
+          "path": "<winLocalAppData>/DragonQuest7R/Saved/SaveGames"
+        },
+        {
+          "path": "<winDocuments>/My Games/Dragon Quest VII Reimagined"
+        }
+      ]
+    },
     "elden-ring": {
       "name": "Elden Ring",
       "saves": [
