@@ -253,6 +253,11 @@ class Plugin:
         self.provider.invalidate()
         return {"ok": True, "game_key": game_key, "enabled": enabled}
 
+    async def set_game_auto_sync(self, game_key: str, auto_sync: bool) -> Dict[str, Any]:
+        self.store.set_game_auto_sync(game_key, auto_sync)
+        self.provider.invalidate()
+        return {"ok": True, "game_key": game_key, "auto_sync": auto_sync}
+
     async def lookup_online(self, game_key: str = "") -> Dict[str, Any]:
         """Ask PCGamingWiki where a game keeps its saves.
 
@@ -405,6 +410,9 @@ class Plugin:
         else:
             game_key = slugify(app_name)
             entry = await asyncio.to_thread(self.provider.get, game_key, True)
+
+        if entry is not None and not entry.auto_sync:
+            return {"ok": True, "skipped": "automatic sync is off for this game"}
 
         if (
             entry is not None

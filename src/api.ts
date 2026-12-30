@@ -24,6 +24,10 @@ export const setManualPath =
   callable<[game_key: string, path: string], Result<{ path: string }>>("set_manual_path");
 export const setGameEnabled =
   callable<[game_key: string, enabled: boolean], Result<{ enabled: boolean }>>("set_game_enabled");
+export const setGameAutoSync = callable<
+  [game_key: string, auto_sync: boolean],
+  Result<{ auto_sync: boolean }>
+>("set_game_auto_sync");
 /** Look one game up on PCGamingWiki, or every unresolved game when key is "". */
 export const lookupOnline =
   callable<[game_key: string], Result<{ resolved: string[] }>>("lookup_online");

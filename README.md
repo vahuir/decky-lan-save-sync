@@ -123,7 +123,9 @@ Once paired, the plugin syncs a game's save when you close it and pulls the
 newest save before you launch it, mirroring Steam Cloud. You can also sync any
 game — or everything — by hand from either device.
 
-Both settings can be turned off if you would rather sync only on demand.
+Both settings can be turned off if you would rather sync only on demand. To do that
+for a single game, turn off *Sync automatically* in its options on the handheld; it
+is still included when you sync by hand or use *Sync everything*.
 
 ## Safety
 

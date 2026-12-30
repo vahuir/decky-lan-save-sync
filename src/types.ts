@@ -27,6 +27,8 @@ export interface Game {
   unresolved_reason: string;
   install_dir: string;
   enabled: boolean;
+  /** Sync when the game starts and stops; off still allows syncing by hand. */
+  auto_sync: boolean;
   exists: boolean;
   file_count: number;
   total_size: number;

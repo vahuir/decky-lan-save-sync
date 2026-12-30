@@ -208,11 +208,18 @@ class Store:
         with self._lock:
             entry = self._data["games"].setdefault(
                 game_key,
-                {"manual_path": "", "enabled": True, "last_sync": {}, "excludes": []},
+                {
+                    "manual_path": "",
+                    "enabled": True,
+                    "auto_sync": True,
+                    "last_sync": {},
+                    "excludes": [],
+                },
             )
             entry.setdefault("last_sync", {})
             entry.setdefault("excludes", [])
             entry.setdefault("enabled", True)
+            entry.setdefault("auto_sync", True)
             entry.setdefault("manual_path", "")
             return entry
 
@@ -224,6 +231,11 @@ class Store:
     def set_game_enabled(self, game_key: str, enabled: bool) -> None:
         with self._lock:
             self.game(game_key)["enabled"] = bool(enabled)
+            self.save()
+
+    def set_game_auto_sync(self, game_key: str, auto_sync: bool) -> None:
+        with self._lock:
+            self.game(game_key)["auto_sync"] = bool(auto_sync)
             self.save()
 
     def last_sync_digest(self, game_key: str, peer_id: str) -> Optional[str]:

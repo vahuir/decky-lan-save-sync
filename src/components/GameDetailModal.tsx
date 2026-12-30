@@ -7,7 +7,14 @@ import {
   ToggleField,
 } from "@decky/ui";
 import { useEffect, useState } from "react";
-import { getBackups, lookupOnline, restoreBackup, setGameEnabled, setManualPath } from "../api";
+import {
+  getBackups,
+  lookupOnline,
+  restoreBackup,
+  setGameAutoSync,
+  setGameEnabled,
+  setManualPath,
+} from "../api";
 import { confidenceLabel, humanSize, relativeTime } from "../format";
 import type { Backup, Game } from "../types";
 
@@ -20,6 +27,7 @@ interface Props {
 /** Per-game settings: which folder, whether to sync it, and backup recovery. */
 export function GameDetailModal({ game, onChanged, closeModal }: Props) {
   const [enabled, setEnabled] = useState(game.enabled);
+  const [autoSync, setAutoSync] = useState(game.auto_sync);
   const [backups, setBackups] = useState<Backup[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -33,6 +41,12 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
   const toggle = async (value: boolean) => {
     setEnabled(value);
     await setGameEnabled(game.game_key, value);
+    onChanged();
+  };
+
+  const toggleAutoSync = async (value: boolean) => {
+    setAutoSync(value);
+    await setGameAutoSync(game.game_key, value);
     onChanged();
   };
 
@@ -107,6 +121,15 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
             checked={enabled}
             onChange={toggle}
             disabled={busy}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ToggleField
+            label="Sync automatically"
+            description="When this game launches and closes, as set in Settings. Turn off to sync it only by hand."
+            checked={enabled && autoSync}
+            onChange={toggleAutoSync}
+            disabled={busy || !enabled}
           />
         </PanelSectionRow>
       </PanelSection>

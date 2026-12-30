@@ -51,6 +51,8 @@ class GameEntry:
     unresolved_reason: str = ""
     install_dir: str = ""
     enabled: bool = True
+    #: Sync when the game starts and stops. Off still allows syncing by hand.
+    auto_sync: bool = True
     candidates: List[SaveCandidate] = field(default_factory=list)
     exists: bool = False
     file_count: int = 0
@@ -76,6 +78,7 @@ class GameEntry:
             "unresolved_reason": self.unresolved_reason,
             "install_dir": self.install_dir,
             "enabled": self.enabled,
+            "auto_sync": self.auto_sync,
             "exists": self.exists,
             "file_count": self.file_count,
             "total_size": self.total_size,
@@ -136,6 +139,7 @@ class GameProvider:
             app_id=shortcut.app_id,
             origin=ORIGIN_STEAM if isinstance(shortcut, SteamApp) else ORIGIN_SHORTCUT,
             enabled=bool(game_state.get("enabled", True)),
+            auto_sync=bool(game_state.get("auto_sync", True)),
             last_play_time=shortcut.last_play_time,
         )
 
