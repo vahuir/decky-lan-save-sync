@@ -89,7 +89,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: decky-plugin
-          path: out/decky-local-saves-sync.zip
+          path: out/decky-lan-save-sync.zip
           if-no-files-found: error
 
   windows:
@@ -107,7 +107,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r windows/requirements-build.txt
 
-      - name: Build SaveSync.exe
+      - name: Build LANSaveSync.exe
         run: pyinstaller windows/SaveSync.spec --noconfirm --clean
 
       - name: Verify the executable runs
@@ -115,11 +115,11 @@ jobs:
         run: |
           # --console keeps it in the foreground; the app has no --version flag,
           # so check it starts, serves, and exits cleanly instead.
-          $proc = Start-Process -FilePath dist\SaveSync.exe `
+          $proc = Start-Process -FilePath dist\LANSaveSync.exe `
             -ArgumentList "--console","--no-browser" -PassThru
           Start-Sleep -Seconds 12
           if ($proc.HasExited) {
-            Write-Error "SaveSync.exe exited early with code $($proc.ExitCode)"
+            Write-Error "LANSaveSync.exe exited early with code $($proc.ExitCode)"
             Get-Content "$env:LOCALAPPDATA\LocalSavesSync\savesync.log" -Tail 40
             exit 1
           }
@@ -131,5 +131,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-companion
-          path: dist/SaveSync.exe
+          path: dist/LANSaveSync.exe
           if-no-files-found: error

@@ -32,11 +32,14 @@ async function reportSteamState() {
 
 function Content() {
   const [status, setStatus] = useState<Status | null>(null);
+  const [problem, setProblem] = useState("");
   const [refreshToken, setRefreshToken] = useState(0);
 
   const refresh = useCallback(async () => {
     try {
-      setStatus(await getStatus());
+      const res = await getStatus();
+      setStatus(res.ok ? res : null);
+      setProblem(res.ok ? "" : res.error);
     } catch (error) {
       console.error("[savesync] failed to read status", error);
     }
@@ -73,7 +76,7 @@ function Content() {
     return (
       <PanelSection>
         <PanelSectionRow>
-          <div style={{ opacity: 0.7 }}>Starting Local Saves Sync…</div>
+          <div style={{ opacity: 0.7 }}>{problem || "Starting LAN Save Sync…"}</div>
         </PanelSectionRow>
       </PanelSection>
     );
@@ -118,7 +121,7 @@ export default definePlugin(() => {
   const conflictListener = (gameKey: string, appName: string) => {
     toaster.toast({
       title: "Save conflict",
-      body: `${appName || gameKey} changed on both devices. Open Local Saves Sync to choose.`,
+      body: `${appName || gameKey} changed on both devices. Open LAN Save Sync to choose.`,
     });
   };
 
@@ -126,8 +129,8 @@ export default definePlugin(() => {
   addEventListener<[string, string]>(EVT_CONFLICT, conflictListener);
 
   return {
-    name: "Local Saves Sync",
-    titleView: <div className={staticClasses.Title}>Local Saves Sync</div>,
+    name: "LAN Save Sync",
+    titleView: <div className={staticClasses.Title}>LAN Save Sync</div>,
     content: <Content />,
     icon: <FaCloudArrowUp />,
     onDismount() {

@@ -31,7 +31,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
     GAMES = {ANA: "Balatro", LUIS: "Balatro", SHORTCUT: "Dead Cells"}
 
     async def asyncSetUp(self):
-        tmp = Path(tempfile.mkdtemp(prefix="savesync-receiver-"))
+        tmp = Path(tempfile.mkdtemp(prefix="lan-save-sync-receiver-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         self.data = tmp / "data"
         self.hub = ReceiverApp(self.data, name="hub")

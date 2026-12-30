@@ -40,10 +40,10 @@ jobs:
       # GitHub zips every artifact itself. Uploading the unpacked payload makes
       # that download the installable zip, rather than a zip holding another zip.
       - name: Unpack for upload
-        run: unzip -q out/decky-local-saves-sync.zip -d out/installer
+        run: unzip -q out/decky-lan-save-sync.zip -d out/installer
 
       - uses: actions/upload-artifact@v4
         with:
-          name: decky-local-saves-sync
+          name: decky-lan-save-sync
           path: out/installer
           if-no-files-found: error

@@ -1,1 +1,1 @@
-"""Windows companion for the Local Saves Sync Decky plugin."""
+"""Windows companion for the LAN Save Sync Decky plugin."""

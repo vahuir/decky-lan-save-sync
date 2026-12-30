@@ -1,4 +1,4 @@
-"""Decky backend for Local Saves Sync.
+"""Decky backend for LAN Save Sync.
 
 Runs on the SteamOS/Linux side. Owns the long-lived services (discovery and the
 HTTP server) and exposes the plugin API the frontend calls through
@@ -9,6 +9,7 @@ imports unchanged, so the two devices can never drift apart on protocol.
 """
 
 import asyncio
+import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -42,6 +43,10 @@ EVT_PEERS = "savesync_peers_changed"
 EVT_SYNC = "savesync_sync_event"
 EVT_CONFLICT = "savesync_conflict"
 
+#: The plugin's name up to 0.6.0. Decky names a plugin's folders after it.
+OLD_NAME = "Local Saves Sync"
+RENAMED = f"This plugin used to be called {OLD_NAME}. Uninstall that one to start this one."
+
 
 def _settings_dir() -> Path:
     return Path(getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", "/tmp/savesync"))
@@ -51,18 +56,48 @@ def _runtime_dir() -> Path:
     return Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "/tmp/savesync-runtime"))
 
 
+def _old_plugin_installed() -> bool:
+    return PLUGIN_DIR.name != OLD_NAME and (PLUGIN_DIR.parent / OLD_NAME).is_dir()
+
+
+def _adopt_old_data(settings: Path, runtime: Path) -> None:
+    """Take over the pairings, history and backups kept under the old name."""
+    old_settings = settings.parent / OLD_NAME
+    if (settings / "state.json").exists() or not (old_settings / "state.json").is_file():
+        return
+    # The state goes last: until it is here, a failed move is tried again.
+    for source, target in (
+        (runtime.parent / OLD_NAME / "backups", runtime / "backups"),
+        (old_settings / "wikicache.json", settings / "wikicache.json"),
+        (old_settings / "state.json", settings / "state.json"),
+    ):
+        if source.exists() and not target.exists():
+            shutil.move(str(source), str(target))
+    decky.logger.info("took over the data of %s", OLD_NAME)
+
+
 class Plugin:
+    #: Why the plugin is not running, for the panel.
+    blocked = ""
+
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
 
     async def _main(self):
-        decky.logger.info("Local Saves Sync %s starting", VERSION)
+        decky.logger.info("LAN Save Sync %s starting", VERSION)
 
         self.settings_dir = _settings_dir()
         self.runtime_dir = _runtime_dir()
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        # Both would act as the same device, and overwrite each other's work.
+        while _old_plugin_installed():
+            self.blocked = RENAMED
+            await asyncio.sleep(3)
+        await asyncio.to_thread(_adopt_old_data, self.settings_dir, self.runtime_dir)
+        self.blocked = ""
 
         self.store = Store(self.settings_dir / "state.json", platform_name="linux")
         self.db = GameDB.load(PLUGIN_DIR / "data" / "gamedb.json")
@@ -102,7 +137,7 @@ class Plugin:
         if self.store.get_setting("discovery_enabled", True):
             await self._start_discovery()
 
-        decky.logger.info("Local Saves Sync ready on port %d", port)
+        decky.logger.info("LAN Save Sync ready on port %d", port)
 
         # Fill in the games the shipped database misses, off the critical path:
         # resolution itself only ever reads the cache, so nothing waits on this.
@@ -114,7 +149,7 @@ class Plugin:
             await asyncio.sleep(3600)
 
     async def _unload(self):
-        decky.logger.info("Local Saves Sync unloading")
+        decky.logger.info("LAN Save Sync unloading")
         if getattr(self, "auto", None):
             await self.auto.stop()
         if getattr(self, "discovery", None):
@@ -123,7 +158,7 @@ class Plugin:
             await self.server.stop()
 
     async def _uninstall(self):
-        decky.logger.info("Local Saves Sync uninstalled")
+        decky.logger.info("LAN Save Sync uninstalled")
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -220,6 +255,8 @@ class Plugin:
     # ------------------------------------------------------------------
 
     async def get_status(self) -> Dict[str, Any]:
+        if self.blocked:
+            return {"ok": False, "error": self.blocked}
         discovered = []
         if self.discovery:
             paired_ids = set(self.store.peers)

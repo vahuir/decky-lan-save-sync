@@ -14,7 +14,7 @@ import type {
   SyncSummary,
 } from "./types";
 
-export const getStatus = callable<[], Status>("get_status");
+export const getStatus = callable<[], Result<Status>>("get_status");
 export const getGames = callable<[refresh: boolean], Result<{ games: Game[] }>>("get_games");
 
 export const setDeviceName =

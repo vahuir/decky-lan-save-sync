@@ -52,13 +52,13 @@ class Tray:
             return False
 
         menu = pystray.Menu(
-            pystray.MenuItem("Open Local Saves Sync", self._open, default=True),
+            pystray.MenuItem("Open LAN Save Sync", self._open, default=True),
             pystray.MenuItem("Sync everything now", self._sync_all),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", self._quit),
         )
         try:
-            self._icon = pystray.Icon("LocalSavesSync", make_image(), "Local Saves Sync", menu)
+            self._icon = pystray.Icon("LocalSavesSync", make_image(), "LAN Save Sync", menu)
         except Exception as exc:
             LOG.warning("could not create the tray icon: %s", exc)
             return False

@@ -143,7 +143,7 @@ def forget(args) -> None:
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="savesync-receiver",
+        prog="lan-save-sync-receiver",
         description="Keeps the newest save of every game for your other devices.",
     )
     parser.add_argument("--version", action="version", version=VERSION)

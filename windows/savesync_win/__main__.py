@@ -1,10 +1,10 @@
 """Entry point for the companion.
 
-    SaveSync.exe                 start in the tray and open the interface
-    SaveSync.exe --no-browser    start without opening a browser window
-    SaveSync.exe --console       run headless, logging to the terminal
+    LANSaveSync.exe                 start in the tray and open the interface
+    LANSaveSync.exe --no-browser    start without opening a browser window
+    LANSaveSync.exe --console       run headless, logging to the terminal
 
-On a Mac the program is SaveSync.app/Contents/MacOS/SaveSync.
+On a Mac the program is LAN Save Sync.app/Contents/MacOS/LANSaveSync.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from savesync_win.app import (  # noqa: E402
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        prog="SaveSync", description="Sync non-Steam game saves with a Steam Deck or handheld."
+        prog="LANSaveSync", description="Sync non-Steam game saves with a Steam Deck or handheld."
     )
     parser.add_argument("--no-browser", action="store_true", help="do not open the interface")
     parser.add_argument("--console", action="store_true", help="run without a tray icon")

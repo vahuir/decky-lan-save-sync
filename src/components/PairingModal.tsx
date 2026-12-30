@@ -17,6 +17,7 @@ export function PairingModal({ code, seconds, port, closeModal }: Props) {
   useEffect(() => {
     getStatus()
       .then((status) => {
+        if (!status.ok) return;
         const self = status.discovered.find((d) => d.device_id === status.device_id);
         setAddress(self?.address ?? "");
       })
@@ -49,7 +50,7 @@ export function PairingModal({ code, seconds, port, closeModal }: Props) {
           Pair a Windows PC
         </div>
         <div style={{ opacity: 0.75, marginBottom: "18px" }}>
-          Open Local Saves Sync on your PC, choose this device, and enter this code.
+          Open LAN Save Sync on your PC, choose this device, and enter this code.
         </div>
         <div
           style={{

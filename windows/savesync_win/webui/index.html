@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Local Saves Sync</title>
+<title>LAN Save Sync</title>
 <style>
   :root {
     color-scheme: dark;
@@ -140,7 +140,7 @@
 <body>
 <header>
   <span class="dot" id="hdr-dot"></span>
-  <h1 id="hdr-name">Local Saves Sync</h1>
+  <h1 id="hdr-name">LAN Save Sync</h1>
   <span class="spacer"></span>
   <span class="pill" id="hdr-meta"></span>
   <button id="btn-quit">Quit</button>
@@ -279,7 +279,7 @@ function renderPeers() {
   const s = STATE.status;
   const box = $("peers");
   if (!s.peers.length) {
-    box.innerHTML = `<div class="empty">No paired devices yet. Open Local Saves Sync
+    box.innerHTML = `<div class="empty">No paired devices yet. Open LAN Save Sync
       on your Steam Deck, tap "Show pairing code for this device", then pair it below.</div>`;
     return;
   }
@@ -494,7 +494,7 @@ async function showPairingCode() {
   const res = await api.post("/api/pairing-code");
   const dlg = showDialog(`
     <h3>Pair a handheld</h3>
-    <div class="sub">On your Steam Deck, open Local Saves Sync, choose this PC under
+    <div class="sub">On your Steam Deck, open LAN Save Sync, choose this PC under
       "Pair a new device", and enter this code.</div>
     <div class="code">${res.pairing.code}</div>
     <div class="sub" id="countdown">Expires in ${res.pairing.seconds_remaining}s</div>
@@ -512,7 +512,7 @@ async function showPairingCode() {
 function promptPair(device) {
   const dlg = showDialog(`
     <h3>Pair with ${escapeHtml(device.device_name)}</h3>
-    <div class="sub">Enter the 6-digit code shown in Local Saves Sync on that device.</div>
+    <div class="sub">Enter the 6-digit code shown in LAN Save Sync on that device.</div>
     <div style="margin:16px 0"><input type="text" id="pair-code" maxlength="6"
       inputmode="numeric" placeholder="000000" style="text-align:center;
       font-size:28px; letter-spacing:.3em; font-family:Consolas,monospace"></div>
@@ -826,8 +826,8 @@ document.addEventListener("change", async (event) => {
   if (event.target.id === "startup") {
     const wanted = event.target.checked;
     const res = await api.post("/api/startup", { enabled: wanted });
-    toast(!res.ok ? res.error : wanted ? "SaveSync will start when you sign in."
-      : "SaveSync will not start when you sign in.");
+    toast(!res.ok ? res.error : wanted ? "LAN Save Sync will start when you sign in."
+      : "LAN Save Sync will not start when you sign in.");
     await loadStatus();
     return;
   }
@@ -864,7 +864,7 @@ $("btn-rescan").onclick = async () => { await loadGames(true); toast("Games resc
 $("btn-sync-all").onclick = syncAll;
 $("btn-quit").onclick = async () => {
   await api.post("/api/quit");
-  document.body.innerHTML = "<main><p>Local Saves Sync has stopped. You can close this tab.</p></main>";
+  document.body.innerHTML = "<main><p>LAN Save Sync has stopped. You can close this tab.</p></main>";
 };
 
 document.addEventListener("click", (event) => {

@@ -40,7 +40,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: plugin-zip
-          path: out/decky-local-saves-sync.zip
+          path: out/decky-lan-save-sync.zip
           if-no-files-found: error
 
   windows:
@@ -58,13 +58,13 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r windows/requirements-build.txt
 
-      - name: Build SaveSync.exe
+      - name: Build LANSaveSync.exe
         run: pyinstaller windows/SaveSync.spec --noconfirm --clean
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: dist/SaveSync.exe
+          path: dist/LANSaveSync.exe
           if-no-files-found: error
 
   publish:
@@ -87,7 +87,7 @@ jobs:
       - name: Generate checksums
         working-directory: assets
         run: |
-          sha256sum decky-local-saves-sync.zip SaveSync.exe > SHA256SUMS.txt
+          sha256sum decky-lan-save-sync.zip LANSaveSync.exe > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish
@@ -99,11 +99,11 @@ jobs:
           body: |
             ## Install
 
-            **Steam Deck / Linux handheld** — download `decky-local-saves-sync.zip`
+            **Steam Deck / Linux handheld** — download `decky-lan-save-sync.zip`
             and install it from Decky Loader's *Developer → Install Plugin from ZIP*,
             or drop it in `~/homebrew/plugins`.
 
-            **Windows PC** — download and run `SaveSync.exe`. No installer; it
+            **Windows PC** — download and run `LANSaveSync.exe`. No installer; it
             lives in the system tray. Allow it through the firewall on
             **private** networks when prompted.
 
@@ -112,6 +112,6 @@ jobs:
 
             Verify your downloads against `SHA256SUMS.txt`.
           files: |
-            assets/decky-local-saves-sync.zip
-            assets/SaveSync.exe
+            assets/decky-lan-save-sync.zip
+            assets/LANSaveSync.exe
             assets/SHA256SUMS.txt

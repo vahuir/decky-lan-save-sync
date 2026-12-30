@@ -54,7 +54,7 @@ function EnterCodeModal({
       closeModal={closeModal}
     >
       <div style={{ marginBottom: "10px", opacity: 0.8 }}>
-        Enter the 6-digit code shown in Local Saves Sync on {peer.device_name}.
+        Enter the 6-digit code shown in LAN Save Sync on {peer.device_name}.
       </div>
       <TextField
         value={code}

@@ -469,7 +469,7 @@ class SyncEngine:
                 # An older version would take the files we leave out for deleted
                 # ones, and delete its own copies.
                 raise ProtocolError(
-                    f"Update Local Saves Sync on {peer.get('name') or 'the other device'}: "
+                    f"Update LAN Save Sync on {peer.get('name') or 'the other device'}: "
                     "its version cannot leave files out of a sync."
                 )
 

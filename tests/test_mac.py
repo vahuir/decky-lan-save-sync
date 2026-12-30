@@ -98,7 +98,7 @@ class LaunchAgentTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.agent = Path(tmp.name) / "LaunchAgents" / "agent.plist"
-        self.command = ["/Applications/SaveSync.app/Contents/MacOS/SaveSync", "--no-browser"]
+        self.command = ["/Applications/LAN Save Sync.app/Contents/MacOS/LANSaveSync", "--no-browser"]
         for name, value in (("AGENT", self.agent), ("command", lambda: self.command)):
             patcher = mock.patch.object(startup_mac, name, value)
             patcher.start()
@@ -120,8 +120,8 @@ class LaunchAgentTests(unittest.TestCase):
 class CommandTests(unittest.TestCase):
     def test_only_an_app_that_stays_put(self):
         for path, works in (
-            ("/Applications/SaveSync.app/Contents/MacOS/SaveSync", True),
-            ("/private/var/folders/x/AppTranslocation/Y/d/SaveSync.app/Contents/MacOS/SaveSync", False),
+            ("/Applications/LAN Save Sync.app/Contents/MacOS/LANSaveSync", True),
+            ("/private/var/folders/x/AppTranslocation/Y/d/LAN Save Sync.app/Contents/MacOS/LANSaveSync", False),
         ):
             with self.subTest(path), mock.patch.object(sys, "executable", path):
                 self.assertEqual(startup_mac.command(), [])  # From source.

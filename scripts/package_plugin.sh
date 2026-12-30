@@ -15,7 +15,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-${REPO_ROOT}/out}"
 PLUGIN_NAME="$(python3 -c "import json;print(json.load(open('${REPO_ROOT}/plugin.json'))['name'])")"
-ZIP_NAME="decky-local-saves-sync.zip"
+ZIP_NAME="decky-lan-save-sync.zip"
 
 cd "${REPO_ROOT}"
 

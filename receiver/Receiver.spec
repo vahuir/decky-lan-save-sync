@@ -13,4 +13,4 @@ a = Analysis(
     pathex=[str(ROOT / "py_modules"), str(ROOT / "receiver")],
     excludes=["tkinter", "unittest", "pydoc_data", "test", "matplotlib", "numpy"],
 )
-exe = EXE(PYZ(a.pure), a.scripts, a.binaries, a.datas, name="savesync-receiver", console=True)
+exe = EXE(PYZ(a.pure), a.scripts, a.binaries, a.datas, name="lan-save-sync-receiver", console=True)

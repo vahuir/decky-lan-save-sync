@@ -11,7 +11,7 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 VALUE = "LocalSavesSync"
 #: Why it cannot be turned on, when command() is empty.
-UNAVAILABLE = "Only available in SaveSync.exe."
+UNAVAILABLE = "Only available in LANSaveSync.exe."
 
 
 def command() -> str:

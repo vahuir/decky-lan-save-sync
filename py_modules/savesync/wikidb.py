@@ -43,8 +43,8 @@ from .version import VERSION
 
 API_URL = "https://www.pcgamingwiki.com/w/api.php"
 USER_AGENT = (
-    f"decky-local-saves-sync/{VERSION} "
-    "(+https://github.com/vahuir/decky-local-saves-sync)"
+    f"decky-lan-save-sync/{VERSION} "
+    "(+https://github.com/vahuir/decky-lan-save-sync)"
 )
 
 #: How long a successful lookup is trusted before we would refetch it.

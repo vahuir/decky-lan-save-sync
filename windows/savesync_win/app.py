@@ -115,7 +115,7 @@ class SaveSyncApp:
     # -- lifecycle ---------------------------------------------------------
 
     async def start(self) -> None:
-        LOG.info("Local Saves Sync (%s) %s starting", platform_name(), VERSION)
+        LOG.info("LAN Save Sync (%s) %s starting", platform_name(), VERSION)
         LOG.info("%d games in the save database", len(self.db))
         try:
             startup.follow_moved_exe()

@@ -1,4 +1,4 @@
-# Local Saves Sync — receiver
+# LAN Save Sync — receiver
 
 Keeps the newest save of every game for your other devices, so they never need to be on
 at the same time. It runs on Linux, macOS and Windows and needs no games and no Steam.
@@ -10,12 +10,12 @@ handheld or the PC, as usual.
 
 ## Start it
 
-**Windows** — run `savesync-receiver.exe` from a terminal, or double-click it.
+**Windows** — run `lan-save-sync-receiver.exe` from a terminal, or double-click it.
 
-**macOS** — unzip `savesync-receiver-mac-arm64.zip` and run `savesync-receiver` from a
-terminal, or double-click it. See [On a Mac](../README.md#on-a-mac) for the permissions.
+**macOS** — unzip `lan-save-sync-receiver-mac-arm64.zip` and run `lan-save-sync-receiver` from a
+terminal, or double-click it. See [Mac](../README.md#mac) for the permissions.
 
-**Linux and macOS** — with Python 3.11 or later, from the unpacked `savesync-receiver.zip`
+**Linux and macOS** — with Python 3.11 or later, from the unpacked `lan-save-sync-receiver.zip`
 or from this repository:
 
 ```bash
@@ -27,9 +27,9 @@ python3 -m venv .venv
 **Docker, on Linux** — also from the root of either one:
 
 ```bash
-docker build -f receiver/Dockerfile -t savesync-receiver .
+docker build -f receiver/Dockerfile -t lan-save-sync-receiver .
 docker run -d --name savesync --restart unless-stopped --network host \
-  -v /srv/saves:/data savesync-receiver
+  -v /srv/saves:/data lan-save-sync-receiver
 docker exec savesync python -m savesync_receiver pair
 ```
 
@@ -67,8 +67,8 @@ state.json                        paired devices and sync history
 
 ## Start with the computer
 
-**Linux**, as `~/.config/systemd/user/savesync-receiver.service`. Then run
-`systemctl --user enable --now savesync-receiver` and `loginctl enable-linger`:
+**Linux**, as `~/.config/systemd/user/lan-save-sync-receiver.service`. Then run
+`systemctl --user enable --now lan-save-sync-receiver` and `loginctl enable-linger`:
 
 ```ini
 [Service]
@@ -79,13 +79,13 @@ Restart=on-failure
 WantedBy=default.target
 ```
 
-**macOS**, as `~/Library/LaunchAgents/savesync-receiver.plist`. Then run
-`launchctl load ~/Library/LaunchAgents/savesync-receiver.plist`:
+**macOS**, as `~/Library/LaunchAgents/lan-save-sync-receiver.plist`. Then run
+`launchctl load ~/Library/LaunchAgents/lan-save-sync-receiver.plist`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-  <key>Label</key><string>savesync-receiver</string>
+  <key>Label</key><string>lan-save-sync-receiver</string>
   <key>ProgramArguments</key><array>
     <string>/path/to/.venv/bin/python</string>
     <string>/path/to/receiver/savesync_receiver</string>
@@ -96,16 +96,16 @@ WantedBy=default.target
 </dict></plist>
 ```
 
-With the executable, `ProgramArguments` is just `/path/to/savesync-receiver` and `run`. macOS
+With the executable, `ProgramArguments` is just `/path/to/lan-save-sync-receiver` and `run`. macOS
 may ask to allow it on the local network.
 
 **Windows** — press Win+R, open `shell:startup`, and put a shortcut to
-`savesync-receiver.exe` there.
+`lan-save-sync-receiver.exe` there.
 
 ## Network
 
 It uses TCP 42140 for syncing and UDP 42138 to be found, and can share a computer with
-`SaveSync.exe`. Allow both through the firewall on **private** networks. Traffic is not
+`LANSaveSync.exe`. Allow both through the firewall on **private** networks. Traffic is not
 encrypted: keep it on your own network, and do not open these ports to the Internet.
 
 Any paired device can read the saves of every Steam user kept here. Accounts keep saves

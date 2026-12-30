@@ -4,7 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A Decky Loader plugin (SteamOS/Linux handheld) plus a Windows tray companion that sync
+LAN Save Sync: a Decky Loader plugin (SteamOS/Linux handheld), a tray companion for Windows and
+macOS, and an always-on receiver, that sync
 saves over the LAN for the games Steam Cloud does not cover: **non-Steam shortcuts** and
 **installed Steam games without Steam Cloud**.
 
@@ -23,21 +24,21 @@ python -m unittest discover -s tests -v
 python -m unittest tests.test_manifest -v                        # one module
 python -m unittest tests.test_manifest.DecisionTests.test_fast_forward_upload  # one test
 
-# Package the Decky zip (needs dist/index.js built first) -> out/decky-local-saves-sync.zip
+# Package the Decky zip (needs dist/index.js built first) -> out/decky-lan-save-sync.zip
 scripts/package_plugin.sh
 
-# Windows companion from source — run from the repo root so py_modules is importable
-python -m savesync_win --console
+# Windows and Mac companion from source
+(cd windows && python -m savesync_win --console)
 
 # Receiver (Linux, macOS, Windows), and its zip for Python or Docker
 python receiver/savesync_receiver run
 python scripts/package_receiver.py
 pyinstaller receiver/Receiver.spec --noconfirm
 
-# Build SaveSync.app and the receiver (Mac only) -> out/*-mac-<arch>.zip
+# Build LAN Save Sync.app and the receiver (Mac only) -> out/*-mac-<arch>.zip
 PYTHON=.venv/bin/python scripts/package_mac.sh
 
-# Build SaveSync.exe (Windows only)
+# Build LANSaveSync.exe (Windows only)
 pip install -r windows/requirements-build.txt
 pyinstaller windows/SaveSync.spec --noconfirm --clean
 ```
@@ -192,6 +193,10 @@ breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync
 
 ## Conventions
 
+- The project was called Local Saves Sync up to 0.6.0. `main.py` takes over the data Decky kept
+  under that name, and waits while the old plugin is still installed, since both would act as one
+  device. The companion's data folder is still `LocalSavesSync`, and the receiver's
+  `SaveSyncReceiver`, to keep existing pairings. `savesync` stays as the internal name.
 - `data/gamedb.json`: keys are slugified game names, kept **alphabetical**, paths use forward
   slashes and start with a known placeholder. `tests/test_gamedb.py` enforces all of this.
 - Tests are stdlib `unittest` (no pytest dependency) and each inserts `py_modules` on `sys.path`.
@@ -199,4 +204,4 @@ breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync
 - `scripts/package_plugin.sh` assembles the zip file-by-file rather than copying the repo; a new
   runtime file (data, module) must be added there or it will not ship.
 - Version lives in `py_modules/savesync/version.py` and `package.json`; a `v*` tag triggers the
-  release workflow, which publishes both the plugin zip and `SaveSync.exe`.
+  release workflow, which publishes both the plugin zip and `LANSaveSync.exe`.

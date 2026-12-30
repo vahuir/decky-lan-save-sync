@@ -114,7 +114,7 @@ class StartupTests(unittest.TestCase):
     BASE = r"Software\LocalSavesSyncTest"
 
     def setUp(self):
-        self.command = '"C:\\one\\SaveSync.exe" --no-browser'
+        self.command = '"C:\\one\\LANSaveSync.exe" --no-browser'
         for name, value in (
             ("RUN_KEY", self.BASE + r"\Run"),
             ("APPROVED_KEY", self.BASE + r"\Approved"),
@@ -159,7 +159,7 @@ class StartupTests(unittest.TestCase):
         startup.follow_moved_exe()
         self.assertIsNone(startup._read(startup.RUN_KEY))
         startup.set_enabled(True)
-        self.command = '"C:\\two\\SaveSync.exe" --no-browser'
+        self.command = '"C:\\two\\LANSaveSync.exe" --no-browser'
         startup.follow_moved_exe()
         self.assertEqual(startup._read(startup.RUN_KEY), self.command)
 

@@ -1,14 +1,14 @@
-# Local Saves Sync — Windows companion
+# LAN Save Sync for Windows
 
-The PC half of [decky-local-saves-sync](../README.md). It finds your Steam Deck
+The PC half of [decky-lan-save-sync](../README.md). It finds your Steam Deck
 (or any Linux handheld running the Decky plugin) on your local network and syncs
 the save files of non-Steam games, and of Steam games without Steam Cloud, between
 the two.
 
 ## Install
 
-Download `SaveSync.exe` from the
-[latest release](https://github.com/vahuir/decky-local-saves-sync/releases/latest)
+Download `LANSaveSync.exe` from the
+[latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest)
 and run it. There is no installer and nothing is written outside
 `%LOCALAPPDATA%\LocalSavesSync`.
 
@@ -16,17 +16,17 @@ The app lives in your system tray. Double-click the tray icon to open the
 interface at <http://127.0.0.1:42139/>.
 
 To have it start on its own when you sign in, turn on *Start with Windows* in its settings.
-It then starts in the tray, without opening the interface. Opening `SaveSync.exe` again
+It then starts in the tray, without opening the interface. Opening `LANSaveSync.exe` again
 while it is running only opens the interface of the one already running, so quit it before
 switching to a new version.
 
 ## Usage
 
 ```
-SaveSync.exe                 start in the tray and open the interface
-SaveSync.exe --no-browser    start without opening a browser window
-SaveSync.exe --console       run headless with logs in the terminal
-SaveSync.exe --verbose       verbose logging
+LANSaveSync.exe                 start in the tray and open the interface
+LANSaveSync.exe --no-browser    start without opening a browser window
+LANSaveSync.exe --console       run headless with logs in the terminal
+LANSaveSync.exe --verbose       verbose logging
 ```
 
 ## Networking
@@ -56,10 +56,11 @@ Both devices must be on the same subnet.
 ```powershell
 py -3.11 -m venv .venv
 .venv\Scripts\pip install -r windows\requirements.txt
-.venv\Scripts\python -m savesync_win --console
+cd windows
+..\.venv\Scripts\python -m savesync_win --console
 ```
 
-Run it from the repository root so `py_modules` is on the path.
+Run it from the `windows` folder, where the package is.
 
 ## Building the executable
 
@@ -68,5 +69,5 @@ Run it from the repository root so `py_modules` is on the path.
 .venv\Scripts\pyinstaller windows\SaveSync.spec --noconfirm
 ```
 
-The result is `dist\SaveSync.exe`. CI builds this on every tagged release and
+The result is `dist\LANSaveSync.exe`. CI builds this on every tagged release and
 attaches it alongside the Decky plugin zip.

@@ -1,7 +1,7 @@
 {
-  "name": "decky-local-saves-sync",
+  "name": "decky-lan-save-sync",
   "version": "0.6.0",
-  "description": "Sync saves of non-Steam games and Steam games without Steam Cloud between a SteamOS/Linux handheld and a Windows PC over the local network.",
+  "description": "Sync saves of non-Steam games and Steam games without Steam Cloud between a SteamOS/Linux handheld and your Windows PCs and Macs over the local network.",
   "type": "module",
   "scripts": {
     "build": "rollup -c",
@@ -10,7 +10,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vahuir/decky-local-saves-sync.git"
+    "url": "git+https://github.com/vahuir/decky-lan-save-sync.git"
   },
   "keywords": ["decky", "plugin", "steam-deck", "save-sync", "non-steam"],
   "author": "danielcamilo1",

@@ -10,7 +10,7 @@ from typing import List
 LABEL = "io.github.vahuir.savesync"
 AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 #: Why it cannot be turned on, when command() is empty.
-UNAVAILABLE = "Only available in SaveSync.app, once it is in the Applications folder."
+UNAVAILABLE = "Only available in LAN Save Sync.app, once it is in the Applications folder."
 
 
 def command() -> List[str]:

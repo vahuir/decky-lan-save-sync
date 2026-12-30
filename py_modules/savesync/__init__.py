@@ -1,4 +1,4 @@
-"""Shared sync core for decky-local-saves-sync.
+"""Shared sync core for decky-lan-save-sync.
 
 This package is imported by BOTH sides of the sync:
 

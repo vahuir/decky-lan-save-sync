@@ -1,5 +1,5 @@
 # Build from the repository root:
-#   docker build -f receiver/Dockerfile -t savesync-receiver .
+#   docker build -f receiver/Dockerfile -t lan-save-sync-receiver .
 FROM python:3.12-slim
 WORKDIR /app
 COPY receiver/requirements.txt .
