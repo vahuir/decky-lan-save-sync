@@ -329,7 +329,8 @@ function renderPaths(game, statuses) {
     note: game.exists ? "" : "folder does not exist yet",
     links: `<span class="links">
       ${game.exists ? `<button class="link" data-files="${game.game_key}">Choose files…</button>` : ""}
-      <button class="link" data-folder="${game.game_key}">Change folder…</button></span>`,
+      <button class="link" data-folder="${game.game_key}">Change folder…</button>
+      <button class="link" data-link="${game.game_key}">${game.link ? "Linked…" : "Link…"}</button></span>`,
   }));
 
   for (const status of statuses) {
@@ -368,6 +369,8 @@ function renderGames() {
 
   const anyPeer = STATE.status.peers.length > 0;
 
+  const severalUsers = new Set(STATE.games.map((g) => g.user_id)).size > 1;
+
   const rows = resolved.map((g) => {
     const statuses = STATE.statuses[g.game_key] || [];
     const sum = summarise(statuses);
@@ -380,7 +383,7 @@ function renderGames() {
         title="Sync this game" aria-label="Sync ${escapeHtml(g.app_name)}">
       <div class="head">
         <span class="title">${escapeHtml(g.app_name)}</span>
-        <span class="sub">${escapeHtml(detail)}</span>
+        <span class="sub">${severalUsers ? `${escapeHtml(g.user_name || g.user_id)} · ` : ""}${escapeHtml(detail)}</span>
       </div>
       <div class="side-actions">
         ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
@@ -401,7 +404,7 @@ function renderGames() {
         <span class="sub">${escapeHtml(why)}</span>
       </div>
       <div class="side-actions">
-        <button class="link" data-folder="${g.game_key}">Choose folder…</button>
+        ${g.other_user ? "" : `<button class="link" data-folder="${g.game_key}">Choose folder…</button>`}
       </div>
     </div>`;
   });
@@ -416,7 +419,14 @@ function renderSettings() {
       <input type="checkbox" data-setting="${key}" ${s[key] ? "checked" : ""}>
       <span class="grow"><span class="title">${label}</span><br><span class="sub">${help}</span></span>
     </label>`;
+  const { available, enabled } = STATE.status.startup;
   $("settings").innerHTML =
+    `<label class="check">
+      <input type="checkbox" id="startup" ${enabled ? "checked" : ""} ${available ? "" : "disabled"}>
+      <span class="grow"><span class="title">Start with Windows</span><br><span class="sub">${available
+        ? "Keeps saves in sync from the moment you sign in, without opening this page."
+        : "Only available in SaveSync.exe."}</span></span>
+    </label>` +
     check("auto_sync_on_game_close", "Sync when a game closes", "Uploads your save as soon as you quit.") +
     check("auto_sync_on_game_launch", "Sync when a game launches", "Pulls the newest save before you play.") +
     check("auto_sync_on_connect", "Sync when a device connects", "Brings both up to date as soon as they see each other. Conflicts still wait for you.") +
@@ -557,6 +567,37 @@ function promptConflict(game, results) {
   dlg.querySelectorAll("[data-side]").forEach((btn) => {
     const side = sides[btn.dataset.side];
     btn.onclick = async () => { dlg.close(); await syncGame(game.game_key, side.keep, side.peer); };
+  });
+}
+
+/** Match a game with one that another device got from a different source. */
+async function promptLink(game) {
+  const res = await api.post("/api/link-options", { game_key: game.game_key });
+  const options = res.options || [];
+  const list = options.map((o, i) => `<div class="row">
+      <div class="grow"><div class="title">${escapeHtml(o.app_name)}</div>
+        <div class="sub">${escapeHtml(o.devices.join(", "))}</div></div>
+      <button data-target="${i}">Same game</button></div>`).join("");
+  const dlg = showDialog(`
+    <h3>Link: ${escapeHtml(game.app_name)}</h3>
+    <div class="sub">Steam games are matched by their Steam id and the rest by name. If another
+      device has this same game from a different source, choose it here.</div>
+    ${list ? `<div class="card" style="margin-top:12px">${list}</div>`
+      : `<div class="empty">No other games found on the devices that are online.</div>`}
+    <div class="actions">
+      ${game.link ? '<button id="link-remove">Remove the link</button>' : ""}
+      <button id="link-cancel">Cancel</button></div>`);
+  const link = async (target) => {
+    const saved = await api.post("/api/game-link", { game_key: game.game_key, target });
+    dlg.close();
+    await loadGames(true);
+    toast(saved.ok ? (target ? "Games linked." : "Link removed.") : saved.error);
+    await loadSyncStatus();
+  };
+  $("link-cancel").onclick = () => dlg.close();
+  if (game.link) $("link-remove").onclick = () => link("");
+  dlg.querySelectorAll("[data-target]").forEach((btn) => {
+    btn.onclick = () => link(options[btn.dataset.target].game);
   });
 }
 
@@ -763,6 +804,10 @@ document.addEventListener("click", async (event) => {
     if (device) promptPair(device);
     return;
   }
+  if (target.dataset.link) {
+    promptLink(STATE.games.find((g) => g.game_key === target.dataset.link));
+    return;
+  }
   if (target.dataset.folder) {
     promptFolder(STATE.games.find((g) => g.game_key === target.dataset.folder));
     return;
@@ -775,6 +820,14 @@ document.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("change", async (event) => {
+  if (event.target.id === "startup") {
+    const wanted = event.target.checked;
+    const res = await api.post("/api/startup", { enabled: wanted });
+    toast(!res.ok ? res.error : wanted ? "SaveSync will start with Windows."
+      : "SaveSync will not start with Windows.");
+    await loadStatus();
+    return;
+  }
   const autoKey = event.target.dataset?.auto;
   if (autoKey) {
     const autoSync = event.target.checked;

@@ -21,10 +21,12 @@ from typing import Callable, Dict, List, Optional
 from . import paths, rules as sync_rules
 from .appinfo import AppInfoReader
 from .paths import find_library_folders
+from .identity import is_game, make_key, shortcut_game, steam_game
 from .gamedb import GameDB, SaveCandidate, resolve_save_locations
 from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest, is_excluded
 from .shortcuts import Shortcut, load_shortcuts, resolve_prefix_info
 from .steamapps import SteamApp, load_cloudless_games
+from .users import SteamUsers
 
 CACHE_TTL = 30.0
 
@@ -40,6 +42,15 @@ class GameEntry:
     game_key: str
     app_name: str
     app_id: int = 0
+    #: The name as looked up in the save databases.
+    name_key: str = ""
+    #: This device's own id for the game. ``game_key`` has the linked one.
+    game_id: str = ""
+    link: str = ""
+    user_id: str = ""
+    user_name: str = ""
+    #: The save here is not the signed-in user's, so it is left alone.
+    other_user: bool = False
     #: "shortcut" for a non-Steam game, "steam" for one without Steam Cloud.
     origin: str = ORIGIN_SHORTCUT
     save_path: str = ""
@@ -70,6 +81,12 @@ class GameEntry:
             "game_key": self.game_key,
             "app_name": self.app_name,
             "app_id": self.app_id,
+            "name_key": self.name_key,
+            "game_id": self.game_id,
+            "link": self.link,
+            "user_id": self.user_id,
+            "user_name": self.user_name,
+            "other_user": self.other_user,
             "origin": self.origin,
             "save_path": self.save_path,
             "save_source": self.save_source,
@@ -111,6 +128,8 @@ class GameProvider:
         self._appinfo = AppInfoReader(logger=self._log)
         self._cache: List[GameEntry] = []
         self._cache_time = 0.0
+        self._cache_user = ""
+        self.users = SteamUsers()
         self._steam_root: Optional[Path] = None
         self._libraries: Optional[List[Path]] = None
 
@@ -132,10 +151,62 @@ class GameProvider:
 
     # -- enumeration -------------------------------------------------------
 
-    def _build_entry(self, shortcut: Shortcut) -> GameEntry:
-        game_state = self.store.game(shortcut.game_key)
+    def _owner(self, game: str, plays: Dict[str, int], candidates: List[str]) -> str:
+        """Whose save is in a game's folder: the last user who played it here.
+
+        Steam only writes play times down now and then, so what we saw
+        ourselves counts too. "" when nobody can tell.
+        """
+        last = max(plays, key=lambda user: plays[user], default="")
+        seen = self.store.player(game)
+        if seen and (not last or seen["at"] >= plays[last]):
+            return seen["user"]
+        if not last and len(set(candidates)) == 1:
+            last = candidates[0]
+        if last:
+            self.store.set_player(game, last, plays.get(last, 0), self._key(last, game))
+        return last
+
+    def _key(self, user: str, game: str) -> str:
+        return make_key(user or "0", self.store.link(game) or game)
+
+    def note_opened(self, entry: GameEntry) -> bool:
+        """The signed-in user is playing this. True if it was another's until now."""
+        user = self.users.current(self.steam_root)
+        if not user:
+            return False
+        changed = self.store.set_player(
+            entry.game_id, user, time.time(), self._key(user, entry.game_id)
+        )
+        if changed:
+            self.invalidate()
+        return changed
+
+    def _not_ours(self, owner: str, current: str) -> str:
+        """Why a save must be left alone, or "" if it is the signed-in user's."""
+        if owner and owner == current:
+            return ""
+        if not owner:
+            return (
+                "Several Steam users share this device and none has played this game "
+                "here yet, so it is not clear whose save this is. Play it once."
+            )
+        if not current:
+            return "Could not tell which Steam user is signed in."
+        name = self.users.name(self.steam_root, owner) or f"Steam user {owner}"
+        return f"The save on this device is {name}'s. It syncs when they are signed in."
+
+    def _build_entry(self, shortcut: Shortcut, game: str, owner: str) -> GameEntry:
+        game_key = self._key(owner, game)
+        self.store.adopt(game_key, shortcut.game_key)
+        game_state = self.store.game(game_key)
         entry = GameEntry(
-            game_key=shortcut.game_key,
+            game_key=game_key,
+            name_key=shortcut.game_key,
+            game_id=game,
+            link=self.store.link(game),
+            user_id=owner,
+            user_name=self.users.name(self.steam_root, owner),
             app_name=shortcut.app_name,
             app_id=shortcut.app_id,
             origin=ORIGIN_STEAM if isinstance(shortcut, SteamApp) else ORIGIN_SHORTCUT,
@@ -220,7 +291,8 @@ class GameProvider:
 
     def list_games(self, refresh: bool = False) -> List[GameEntry]:
         now = time.time()
-        if not refresh and self._cache and (now - self._cache_time) < CACHE_TTL:
+        current = self.users.current(self.steam_root)
+        if not refresh and self._cache and current == self._cache_user and (now - self._cache_time) < CACHE_TTL:
             return self._cache
 
         # Enumerate Steam libraries once for this whole sweep rather than
@@ -231,22 +303,69 @@ class GameProvider:
         # rebuilding the index for every shortcut.
         self._wiki_db = self.wiki.as_db() if self.wiki is not None else None
 
-        # Shortcuts first: on a name clash the first entry with saves wins, and
-        # a game added by hand is the copy the user set up deliberately.
-        shortcuts = [*load_shortcuts(root), *self._steam_games(root)]
+        # The same shortcut can be there for several Steam users.
+        shortcuts: Dict[str, List[Shortcut]] = {}
+        for shortcut in load_shortcuts(root):
+            shortcuts.setdefault(shortcut_game(shortcut.app_name), []).append(shortcut)
+        for app in self._steam_games(root):
+            shortcuts[steam_game(app.app_id)] = [app]
+
+        played = self.users.apps(root)
+        known = self.users.known(root)
+        built: List[GameEntry] = []
+        for game, copies in shortcuts.items():
+            if isinstance(copies[0], SteamApp):
+                app_id, candidates = copies[0].app_id, known
+                plays = {u: apps[app_id].last_played for u, apps in played.items() if app_id in apps}
+            else:
+                candidates = [copy.steam_user_id for copy in copies]
+                plays = {copy.steam_user_id: copy.last_play_time for copy in copies}
+            owner = self._owner(game, {u: at for u, at in plays.items() if at > 0}, candidates)
+            chosen = next((c for c in copies if c.steam_user_id == owner), copies[0])
+            entry = self._build_entry(chosen, game, owner)
+            reason = self._not_ours(owner, current)
+            if reason:
+                entry.save_path, entry.exists, entry.other_user = "", False, True
+                entry.unresolved_reason = reason
+            built.append(entry)
+
+        # A game can be both a shortcut and a Steam install. Two entries for one
+        # folder would overwrite each other's history; Steam's id is the surer one.
         seen: Dict[str, GameEntry] = {}
-        for shortcut in shortcuts:
-            # The same game can be added under several Steam users, or be both a
-            # shortcut and a Steam install; keep the one that has save data.
-            entry = self._build_entry(shortcut)
+        folders = {
+            os.path.normcase(entry.save_path)
+            for entry in built
+            if entry.save_path and entry.origin == ORIGIN_STEAM
+        }
+        for entry in built:
+            if entry.origin == ORIGIN_SHORTCUT and os.path.normcase(entry.save_path) in folders:
+                continue
             existing = seen.get(entry.game_key)
             if existing is None or (entry.exists and not existing.exists):
                 seen[entry.game_key] = entry
+        self._adopt_histories(list(seen.values()))
 
         self._cache = sorted(seen.values(), key=lambda e: e.app_name.lower())
         self._cache_time = now
+        self._cache_user = current
         self._log(f"resolved {len(self._cache)} game(s) without Steam Cloud")
         return self._cache
+
+    def _adopt_histories(self, entries: List[GameEntry]) -> None:
+        """Hand the history kept by name before 0.6 to the game it was about."""
+        by_name: Dict[str, List[GameEntry]] = {}
+        for entry in entries:
+            by_name.setdefault(entry.name_key, []).append(entry)
+        old = self.store.all_games()
+        for name, same in by_name.items():
+            if (old.get(name) or {}).get("last_sync"):
+                # Back then the first one with saves was the one that synced.
+                winner = next((entry for entry in same if entry.exists), None)
+                if winner:
+                    self.store.adopt_history(winner.game_key, name)
+                    for entry in same:
+                        if entry is not winner:
+                            self.store.forget_history(entry.game_key)
 
     def get(self, game_key: str, refresh: bool = False) -> Optional[GameEntry]:
         for entry in self.list_games(refresh=refresh):
@@ -265,6 +384,19 @@ class GameProvider:
                 return entry
         return None
 
+    def find(self, app_name: str, steam_app_id: int, refresh: bool = False) -> Optional[GameEntry]:
+        """Find a game the way Steam's events name it; the id is 0 for a shortcut."""
+        if steam_app_id:
+            return self.get_steam_app(steam_app_id, refresh)
+        game = shortcut_game(app_name)
+        for entry in self.list_games(refresh=refresh):
+            if entry.game_id == game:
+                return entry
+        return None
+
+    def learn_names(self, game_key: str, game: str, user: str) -> None:
+        """Names a peer sent with a save. Only a receiver needs them."""
+
     # -- online lookup -----------------------------------------------------
 
     def lookup_online(self, game_key: str) -> bool:
@@ -274,7 +406,7 @@ class GameProvider:
         entry = self.get(game_key)
         if entry is None:
             return False
-        if not self.wiki.fetch(game_key, entry.app_name):
+        if not self.wiki.fetch(entry.name_key, entry.app_name):
             return False
         self.invalidate()
         return True
@@ -292,7 +424,10 @@ class GameProvider:
         pending = [
             entry
             for entry in self.list_games()
-            if entry.enabled and not entry.is_resolved and self.wiki.should_try(entry.game_key)
+            if entry.enabled
+            and not entry.is_resolved
+            and not entry.other_user
+            and self.wiki.should_try(entry.name_key)
         ]
         if not pending:
             return []
@@ -301,7 +436,7 @@ class GameProvider:
         resolved: List[str] = []
         for entry in pending[:limit]:
             try:
-                if self.wiki.fetch(entry.game_key, entry.app_name):
+                if self.wiki.fetch(entry.name_key, entry.app_name):
                     resolved.append(entry.game_key)
             except Exception as exc:  # a lookup must never break a sweep
                 self._log(f"lookup of {entry.app_name!r} failed: {exc}")
@@ -327,6 +462,20 @@ class GameProvider:
             Path(entry.save_path),
             rules=sync_rules.combine(self.rules_for(game_key), rules),
         )
+
+    def set_link(self, game_key: str, target: str) -> None:
+        """Treat a game as the same as another one, or as itself again with ``""``."""
+        entry = self.get(game_key)
+        if entry is None:
+            raise ValueError("that game is not on this device")
+        if target and (not is_game(target) or target == entry.game_id):
+            raise ValueError("cannot link with that game")
+        chosen = self.store.game(game_key)
+        self.store.set_link(entry.game_id, target)
+        key = self._key(entry.user_id, entry.game_id)
+        self.store.copy_choices(chosen, key)
+        self.store.forget_history(key)
+        self.invalidate()
 
     # -- user choices ------------------------------------------------------
 

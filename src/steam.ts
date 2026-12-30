@@ -42,6 +42,17 @@ function appOverview(appId: number): AppOverview | undefined {
   }
 }
 
+declare const App: { m_CurrentUser?: { strSteamID?: string } } | undefined;
+
+/** The Steam id of the signed-in user, or "" if Steam does not say. */
+export function currentUser(): string {
+  try {
+    return (typeof App !== "undefined" && App?.m_CurrentUser?.strSteamID) || "";
+  } catch {
+    return "";
+  }
+}
+
 /** The name and Steam id of a game, or nothing for tools, music and the like. */
 function identify(overview: AppOverview | undefined) {
   const isShortcut = overview?.app_type === APP_TYPE_SHORTCUT;

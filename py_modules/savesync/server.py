@@ -264,6 +264,9 @@ class SyncServer:
         # Whether to leave this game out of automatic syncs, and of any for now.
         payload["auto_sync"] = entry.auto_sync
         payload["running"] = game_key in self.store.running_games
+        payload["forgotten"] = self.store.history_forgotten(
+            game_key, request[PEER_KEY]["device_id"]
+        )
         payload["agreed"] = self.store.last_sync_digest(game_key, request[PEER_KEY]["device_id"])
         return web.json_response(payload)
 
@@ -289,6 +292,13 @@ class SyncServer:
                 content_type="application/json",
             ) from exc
         return sync_rules.combine(self.provider.rules_for(game_key), sent)
+
+    def _learn_names(self, request: web.Request, game_key: str) -> None:
+        with contextlib.suppress(ValueError, AttributeError):
+            names = json.loads(request.headers.get(protocol.HEADER_NAMES, ""))
+            self.provider.learn_names(
+                game_key, str(names.get("game") or "")[:200], str(names.get("user") or "")[:200]
+            )
 
     @_exclusive(writing=False)
     async def handle_archive_get(self, request: web.Request) -> web.StreamResponse:
@@ -401,6 +411,7 @@ class SyncServer:
                 f"applied {game_key} from {peer.get('name')}: "
                 f"{result.written} written, {result.deleted} removed"
             )
+            self._learn_names(request, game_key)
             if self._on_remote_change:
                 with contextlib.suppress(Exception):
                     self._on_remote_change(game_key, peer.get("name", ""))

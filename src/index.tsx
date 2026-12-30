@@ -3,11 +3,11 @@ import { addEventListener, definePlugin, removeEventListener, toaster } from "@d
 import { useCallback, useEffect, useState } from "react";
 import { FaCloudArrowUp } from "react-icons/fa6";
 
-import { getStatus, onGameEvent, setRunningGames } from "./api";
+import { getStatus, onGameEvent, setRunningGames, setSteamUser } from "./api";
 import { DeviceSection } from "./components/DeviceSection";
 import { GamesSection } from "./components/GamesSection";
 import { SettingsSection } from "./components/SettingsSection";
-import { registerGameLifetime, runningGames } from "./steam";
+import { currentUser, registerGameLifetime, runningGames } from "./steam";
 import type { Status } from "./types";
 
 const EVT_PEERS = "savesync_peers_changed";
@@ -18,13 +18,16 @@ function toast(title: string, body: string) {
   toaster.toast({ title, body });
 }
 
-/** Tells the backend what is open, in case an event was missed. */
-function reportRunningGames() {
-  const games = runningGames();
-  if (!games) return;
-  setRunningGames(games).catch((error) =>
-    console.error("[savesync] could not report the open games", error),
-  );
+/** Tells the backend who is playing and what is open, in case it missed something. */
+async function reportSteamState() {
+  try {
+    const user = currentUser();
+    if (user) await setSteamUser(user);
+    const games = runningGames();
+    if (games) await setRunningGames(games);
+  } catch (error) {
+    console.error("[savesync] could not report Steam's state", error);
+  }
 }
 
 function Content() {
@@ -40,7 +43,7 @@ function Content() {
   }, []);
 
   useEffect(() => {
-    reportRunningGames();
+    void reportSteamState();
     void refresh();
     const listener = () => void refresh();
     // Saves that changed on their own: the list shown is out of date.
@@ -96,7 +99,7 @@ function Content() {
 export default definePlugin(() => {
   // Auto-sync: pull the newest save before a game starts, push it back
   // when it exits. The backend skips games Steam Cloud already covers.
-  reportRunningGames();
+  void reportSteamState();
   const unhook = registerGameLifetime((appName, running, steamAppId) => {
     onGameEvent(appName, running, steamAppId).catch((error) =>
       console.error("[savesync] auto-sync failed", error),

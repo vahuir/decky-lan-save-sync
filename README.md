@@ -56,12 +56,32 @@ all; a game with Steam Cloud, or one Steam has no information about, is left
 alone. That also leaves out the few games that have cloud storage but do not
 advertise it on their store page.
 
-The game must be installed on both devices (or be a non-Steam shortcut with the
-same name on one of them). Games running their native Linux version save outside
+The game must be installed on both devices. Games running their native Linux version save outside
 Proton, so their folder has to be picked by hand. The save folder is often a
 guess, and for online games it may hold only settings or caches, so check it and
 turn off *Sync this game* where there is nothing worth syncing. The whole feature
 can be turned off with *Include Steam games without Steam Cloud*.
+
+## Which saves belong together
+
+A save is matched across devices by **Steam user and game**. Steam games go by their Steam
+id, and non-Steam shortcuts by name, since the id Steam gives those differs on each device.
+
+If one device has a game from Steam and another has it as a shortcut, match them by hand:
+*Link…* on the PC, or *Same game on another device* in its options on the handheld. Doing it
+on one of the two is enough.
+
+Steam users who share a device usually share the save folder too. The save there counts as
+belonging to whoever **played the game there last**, and it is left alone while somebody else
+is signed in. When another user starts playing over it, it is not taken for a newer version
+of their own save: if they already have one elsewhere, you are asked which to keep.
+
+## A receiver that is always on
+
+Two devices only sync while both are on. To avoid that, run the
+[receiver](receiver/README.md) on a computer that stays on, with Linux, macOS or Windows. It
+needs no games installed: it keeps the newest version of every save, plus the last 30, and
+hands them out as devices connect. Pair each device with it like with any other.
 
 ## Games the database has never heard of
 
@@ -125,7 +145,8 @@ Grab both files from the [latest release](https://github.com/vahuir/decky-local-
 (*Developer → Install Plugin from ZIP*). Requires [Decky Loader](https://decky.xyz).
 
 **Windows PC** — run `SaveSync.exe`. No installer; it sits in the system tray.
-Allow it through the firewall on **private** networks when prompted.
+Allow it through the firewall on **private** networks when prompted. To have it always
+running, turn on *Start with Windows* in its settings.
 
 Then pair them: on the handheld tap **Show pairing code for this device**, and
 enter the 6-digit code on the PC (or the other way round). Both devices must be
@@ -147,7 +168,9 @@ then goes to all the others, and if the versions contradict each other nothing c
 any device until you choose. On Windows, a game counts as open while a program from its
 install folder is running.
 
-With more than two devices, pair each one with the others. Every sync covers all the
+All devices need the same version up to the second number: 0.6 does not sync with 0.5.
+
+With more than two devices, pair each one with the others, or all of them with a receiver. Every sync covers all the
 paired devices that are on, and passes the newest save on to the rest. A device that is
 off catches up the next time one syncs with it.
 
@@ -175,6 +198,7 @@ this game*, on either device, stops it from being synced at all.
 |-----------|-----------|-----------------------------------------------|
 | 42137/tcp | all       | Sync API — token required                     |
 | 42138/udp | all       | Peer discovery (multicast + broadcast)        |
+| 42140/tcp | all       | Sync API of the receiver — token required     |
 | 42139/tcp | localhost | The Windows interface — never network-facing  |
 
 ## Repository layout
@@ -187,6 +211,7 @@ data/gamedb.json         curated save locations
 py_modules/savesync/wikidb.py   PCGamingWiki fallback and its on-device cache
 windows/savesync_win/    Windows companion (tray + local web interface)
 windows/SaveSync.spec    PyInstaller build
+receiver/                the always-on receiver (Linux, macOS, Windows)
 tests/                   test suite
 docs/PROTOCOL.md         wire protocol
 ```

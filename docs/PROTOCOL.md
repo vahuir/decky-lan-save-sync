@@ -1,6 +1,6 @@
 # Wire protocol
 
-Version 1. Both devices run an identical server and client, so either side can
+Version 2. Both devices run an identical server and client, so either side can
 initiate. A mismatch in `protocol` causes the client to refuse rather than risk
 misreading a save.
 
@@ -18,8 +18,8 @@ Wi-Fi drivers and routers drop multicast).
   "device_name": "Steam Deck",
   "platform": "linux",
   "port": 42137,
-  "version": "0.1.0",
-  "protocol": 1
+  "version": "0.6.0",
+  "protocol": 2
 }
 ```
 
@@ -56,8 +56,21 @@ Tokens are per-peer, so unpairing one device does not affect the others.
 | `GET`  | `/api/v1/games/{key}/archive` | Stream the save folder as `.tar.gz`. |
 | `POST` | `/api/v1/games/{key}/archive` | Upload a `.tar.gz` and apply it here. |
 
-`{key}` is the slugified game name — the same shortcut or Steam game name on both
-devices produces the same key, which is how the two sides match a game up.
+`{key}` is `<account>.<game>` (`identity.py`), and equal keys are how two devices match a
+save up. `<account>` is the 32-bit number of the Steam account. `<game>` is `steam-<app id>`,
+or `shortcut-<slugified name>` for a non-Steam shortcut. A user can link a game with one from
+another source, and the device then uses that one's `<game>`. Version 1 used the slugified
+name alone.
+
+An upload can carry `X-SaveSync-Names`, JSON with the readable names of the `game` and the
+`user`, for a peer that has no Steam to ask.
+
+## The receiver
+
+A receiver speaks this same protocol, on TCP 42140. It answers the manifest of any valid key
+it does not know with an empty one rather than `404`, so that devices upload the game. It
+refuses any other key: keys become folder names there. About ten seconds after a save
+arrives, it starts a sync of that game with every device that is on.
 
 A game whose user turned sync off on the serving device answers `404` with
 `"disabled": true` on the manifest and archive endpoints, so neither side can sync it.
@@ -82,7 +95,9 @@ and that must not read as a modification on the next comparison.
 
 The manifest response also carries `held`, digests of the versions the serving device
 has had, oldest first, and `agreed`, the one it last agreed on with the requester (or
-null). Two devices can reach the same version through a third without comparing it,
+null). `forgotten` is true when the save was replaced by one that does not continue what
+the two last agreed on, such as another Steam user's; both sides then compare as if they had
+never synced. Two devices can reach the same version through a third without comparing it,
 which would later look like both had changed. If one side's current digest is among the
 versions the other has had since their last agreement, that side is merely behind and
 the sync goes one way. If neither or both are, it is a conflict. Versions before 0.5.0

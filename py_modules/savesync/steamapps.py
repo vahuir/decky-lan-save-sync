@@ -61,29 +61,44 @@ def load_installed(libraries: List[Path]) -> List[SteamApp]:
     return list(apps.values())
 
 
+@dataclass(frozen=True)
+class UserApp:
+    """What one Steam user has done with a game."""
+
+    last_played: int = 0
+    launch_options: str = ""
+
+
+def load_user_apps(user_dir: Path) -> Dict[int, UserApp]:
+    try:
+        block = vdf.load_text(user_dir / "config" / "localconfig.vdf")
+    except (OSError, ValueError):
+        return {}
+    for key in ("userlocalconfigstore", "software", "valve", "steam", "apps"):
+        block = _lowered(block).get(key)
+    apps: Dict[int, UserApp] = {}
+    for app_id, entry in _lowered(block).items():
+        if app_id.isdigit():
+            values = _lowered(entry)
+            apps[int(app_id)] = UserApp(
+                _int(values.get("lastplayed")), str(values.get("launchoptions") or "")
+            )
+    return apps
+
+
 def load_launch_options(steam_root: Path) -> Dict[int, str]:
     """Launch options per app id.
 
     Steam keeps these per user. When several users set them for one game, the
     one who played it last wins: theirs is the prefix with the current save.
     """
-    options: Dict[int, str] = {}
-    played: Dict[int, int] = {}
+    options: Dict[int, UserApp] = {}
     for user_dir in _userdata_dirs(steam_root):
-        try:
-            block = vdf.load_text(user_dir / "config" / "localconfig.vdf")
-        except (OSError, ValueError):
-            continue
-        for key in ("userlocalconfigstore", "software", "valve", "steam", "apps"):
-            block = _lowered(block).get(key)
-        for app_id, entry in _lowered(block).items():
-            values = _lowered(entry)
-            text = str(values.get("launchoptions") or "")
-            last = _int(values.get("lastplayed"))
-            if text and app_id.isdigit() and last >= played.get(int(app_id), 0):
-                options[int(app_id)] = text
-                played[int(app_id)] = last
-    return options
+        for app_id, app in load_user_apps(user_dir).items():
+            best = options.get(app_id)
+            if app.launch_options and (best is None or app.last_played >= best.last_played):
+                options[app_id] = app
+    return {app_id: app.launch_options for app_id, app in options.items()}
 
 
 def load_cloudless_games(

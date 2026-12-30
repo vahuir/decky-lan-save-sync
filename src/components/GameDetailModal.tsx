@@ -12,14 +12,16 @@ import { useEffect, useState } from "react";
 import {
   getBackups,
   getGames,
+  getLinkOptions,
   lookupOnline,
   restoreBackup,
   setGameAutoSync,
   setGameEnabled,
+  setGameLink,
   setManualPath,
 } from "../api";
 import { confidenceLabel, humanSize, relativeTime } from "../format";
-import type { Backup, Game } from "../types";
+import type { Backup, Game, LinkOption } from "../types";
 import { SyncRulesModal } from "./SyncRulesModal";
 
 /** FileSelectionType.FOLDER; the package only ships it as an ambient const enum. */
@@ -44,12 +46,16 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
   const [enabled, setEnabled] = useState(game.enabled);
   const [autoSync, setAutoSync] = useState(game.auto_sync);
   const [backups, setBackups] = useState<Backup[]>([]);
+  const [links, setLinks] = useState<LinkOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
     getBackups(game.game_key)
       .then((res) => setBackups(res.ok ? res.backups : []))
+      .catch(() => undefined);
+    getLinkOptions(game.game_key)
+      .then((res) => setLinks(res.ok ? res.options : []))
       .catch(() => undefined);
   }, [game.game_key]);
 
@@ -76,6 +82,18 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
     setBusy(false);
     setMessage(res.ok ? "Save folder updated." : res.error);
     onChanged();
+  };
+
+  const link = async (target: string) => {
+    setBusy(true);
+    const res = await setGameLink(game.game_key, target);
+    onChanged();
+    if (res.ok) {
+      closeModal?.(); // The game goes by another key now.
+    } else {
+      setBusy(false);
+      setMessage(res.error);
+    }
   };
 
   const browse = async () => {
@@ -126,6 +144,14 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
           Steam game without Steam Cloud
         </div>
       )}
+      {game.user_name && (
+        <div style={{ fontSize: "0.75em", opacity: 0.6, marginBottom: "10px" }}>
+          Saves of {game.user_name}
+        </div>
+      )}
+      {game.other_user && (
+        <div style={{ fontSize: "0.8em", marginBottom: "10px" }}>{game.unresolved_reason}</div>
+      )}
 
       <PanelSection title="Save folder">
         <PanelSectionRow>
@@ -142,7 +168,7 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
             </div>
           </PanelSectionRow>
         )}
-        {!game.is_resolved && (
+        {!game.is_resolved && !game.other_user && (
           <PanelSectionRow>
             <DialogButton disabled={busy} onClick={lookUp}>
               Look up on PCGamingWiki
@@ -150,7 +176,7 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
           </PanelSectionRow>
         )}
         <PanelSectionRow>
-          <DialogButton disabled={busy} onClick={browse}>
+          <DialogButton disabled={busy || game.other_user} onClick={browse}>
             Choose the save folder…
           </DialogButton>
         </PanelSectionRow>
@@ -222,6 +248,32 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
               Clear folder override
             </DialogButton>
           </PanelSectionRow>
+        </PanelSection>
+      )}
+
+      {(game.link || (links.length > 0 && !game.other_user)) && (
+        <PanelSection title="Same game on another device">
+          <PanelSectionRow>
+            <div style={{ fontSize: "0.75em", opacity: 0.6 }}>
+              Steam games are matched by their Steam id and the rest by name. If another
+              device has this same game from a different source, choose it here.
+            </div>
+          </PanelSectionRow>
+          {game.link && (
+            <PanelSectionRow>
+              <DialogButton disabled={busy} onClick={() => link("")}>
+                Remove the link
+              </DialogButton>
+            </PanelSectionRow>
+          )}
+          {!game.link &&
+            links.slice(0, 8).map((option) => (
+              <PanelSectionRow key={option.game}>
+                <DialogButton disabled={busy} onClick={() => link(option.game)}>
+                  {option.app_name} · {option.devices.join(", ")}
+                </DialogButton>
+              </PanelSectionRow>
+            ))}
         </PanelSection>
       )}
 

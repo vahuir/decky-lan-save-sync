@@ -85,6 +85,9 @@ class StubProvider:
             (g for g in self.list_games(refresh) if g.game_key == game_key), None
         )
 
+    def learn_names(self, game_key, game, user):
+        pass
+
     def rules_for(self, game_key):
         return tuple(self.store.game(game_key)["excludes"])
 
@@ -709,6 +712,28 @@ class SeveralDevicesTests(unittest.IsolatedAsyncioTestCase):
         for device in self.devices:
             self.assertEqual(device.read_save("dead-cells", "save.jkr"), "x")
 
+
+    # -- a save replaced by an unrelated one ----------------------------------
+
+    async def test_another_users_save_never_passes_for_a_newer_one(self):
+        """Either device may start, and the peer still remembers the last sync."""
+        for starter, other in ((self.deck, self.pc), (self.pc, self.deck)):
+            with self.subTest(starter.store.device_name):
+                await self.start_in_step()
+                self.write(self.deck, "somebody else")
+                self.deck.store.forget_history("balatro")
+                result = await self.sync(starter, other)
+                self.assertEqual(set(result.values()), {"conflict"})
+                self.assertSaves("somebody else", "v1", "v1")
+
+                keep = "local" if starter is self.deck else "remote"
+                await self.sync(
+                    starter, other, resolution=keep, resolution_peer=other.store.device_id
+                )
+                self.assertSaves("somebody else", "somebody else", "v1")
+                for device in self.devices:
+                    self.write(device, "v1")
+                    device.store._data["games"].clear()
 
     # -- asking everyone first ------------------------------------------------
 

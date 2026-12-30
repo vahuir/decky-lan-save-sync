@@ -1,6 +1,7 @@
 """The local control API of the Windows companion, without its sync server."""
 
 import asyncio
+import contextlib
 import sys
 import tempfile
 import unittest
@@ -15,7 +16,8 @@ from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from aiohttp import web  # noqa: E402
 
 from savesync.provider import GameEntry  # noqa: E402
-from savesync_win import running  # noqa: E402
+from savesync_win import app as win_app  # noqa: E402
+from savesync_win import running, startup  # noqa: E402
 from savesync_win.app import SaveSyncApp  # noqa: E402
 
 
@@ -105,16 +107,101 @@ class RunningGamesTests(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(sys.platform == "win32", "uses the Windows registry")
+class StartupTests(unittest.TestCase):
+    """Against the real registry, in a key of its own."""
+
+    BASE = r"Software\LocalSavesSyncTest"
+
+    def setUp(self):
+        self.command = '"C:\\one\\SaveSync.exe" --no-browser'
+        for name, value in (
+            ("RUN_KEY", self.BASE + r"\Run"),
+            ("APPROVED_KEY", self.BASE + r"\Approved"),
+            ("command", lambda: self.command),
+        ):
+            patcher = mock.patch.object(startup, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.clean)
+
+    def clean(self):
+        import winreg
+
+        for key in (self.BASE + r"\Run", self.BASE + r"\Approved", self.BASE):
+            with contextlib.suppress(OSError):
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+
+    def test_turning_it_on_and_off(self):
+        self.assertFalse(startup.is_enabled())
+        startup.set_enabled(False)  # Nothing to remove, and no error.
+        startup.set_enabled(True)
+        self.assertTrue(startup.is_enabled())
+        self.assertEqual(startup._read(startup.RUN_KEY), self.command)
+        startup.set_enabled(False)
+        self.assertFalse(startup.is_enabled())
+        self.assertIsNone(startup._read(startup.RUN_KEY))
+
+    def test_respects_the_task_manager(self):
+        import winreg
+
+        startup.set_enabled(True)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, startup.APPROVED_KEY) as key:
+            winreg.SetValueEx(key, startup.VALUE, 0, winreg.REG_BINARY, b"\x03" + bytes(11))
+        self.assertFalse(startup.is_enabled())
+        self.command = "moved"
+        startup.follow_moved_exe()
+        self.assertFalse(startup.is_enabled())
+        startup.set_enabled(True)
+        self.assertTrue(startup.is_enabled())
+
+    def test_follows_the_exe_only_when_on(self):
+        startup.follow_moved_exe()
+        self.assertIsNone(startup._read(startup.RUN_KEY))
+        startup.set_enabled(True)
+        self.command = '"C:\\two\\SaveSync.exe" --no-browser'
+        startup.follow_moved_exe()
+        self.assertEqual(startup._read(startup.RUN_KEY), self.command)
+
+
+class OnlyOneTests(unittest.IsolatedAsyncioTestCase):
+    async def test_notices_its_own_copy_and_no_other(self):
+        async def status(_request):
+            return web.json_response({"device_id": "mine"})
+
+        app = web.Application()
+        app.router.add_get("/api/status", status)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            async with TestServer(app) as server:
+                with mock.patch.multiple(
+                    win_app, UI_PORT=server.port, state_file=lambda: state
+                ):
+                    check = lambda: asyncio.to_thread(win_app.already_running)  # noqa: E731
+                    self.assertFalse(await check())  # Never run before.
+                    state.write_text('{"device_id": "mine"}')
+                    self.assertTrue(await check())
+                    # Another Windows user's, on the same port.
+                    state.write_text('{"device_id": "other"}')
+                    self.assertFalse(await check())
+                    await server.close()
+                    state.write_text('{"device_id": "mine"}')
+                    self.assertFalse(await check())
+
+
 class GameClosedTests(unittest.IsolatedAsyncioTestCase):
     async def test_closing_a_game_syncs_it_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict("os.environ", {"LOCALAPPDATA": tmp}):
                 app = SaveSyncApp()
             app.store.add_peer("deck", "Deck", "token", address="127.0.0.1")
-            entry = GameEntry(game_key="game", app_name="Game", save_path=tmp, install_dir=tmp)
+            entry = GameEntry(
+                game_key="game", game_id="own", app_name="Game", save_path=tmp, install_dir=tmp
+            )
             app.provider = mock.Mock()
             app.provider.list_games.return_value = [entry]
             app.provider.get.return_value = entry
+            app.provider.note_opened.return_value = False
             app.engine = mock.Mock(sync_everywhere=mock.AsyncMock(return_value=[]))
             app._online = lambda: {"deck"}
             seen = iter([[str(Path(tmp) / "g.exe")], [str(Path(tmp) / "g.exe")]])
@@ -131,6 +218,7 @@ class GameClosedTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.4)
                 watcher.cancel()
             self.assertIn({"game"}, opened)
+            app.provider.note_opened.assert_called_once()
             app.engine.sync_everywhere.assert_awaited_once()
             self.assertEqual(app.engine.sync_everywhere.await_args.args[1], "game")
 

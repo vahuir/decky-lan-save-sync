@@ -80,6 +80,10 @@ class Store:
             data.setdefault("platform", self.platform)
             data.setdefault("peers", {})
             data.setdefault("games", {})
+            #: Whose save is in each game's folder here: the last user to play.
+            data.setdefault("players", {})
+            #: Games the user matched by hand with one from another source.
+            data.setdefault("links", {})
             settings = dict(DEFAULT_SETTINGS)
             settings.update(data.get("settings") or {})
             data["settings"] = settings
@@ -265,9 +269,95 @@ class Store:
             if game["manual_path"] != (path or ""):
                 # What the devices last agreed on described another folder.
                 # Keeping it could pass this one off as a newer version.
-                game["last_sync"] = {}
-                game["held"] = []
+                self._forget(game)
             game["manual_path"] = path or ""
+            self.save()
+
+    @staticmethod
+    def _forget(game: Dict[str, Any]) -> None:
+        game["last_sync"] = {}
+        game["held"] = []
+        # The peers still remember, so they have to be told not to go by it.
+        game["forgotten"] = True
+
+    def history_forgotten(self, game_key: str, peer_id: str) -> bool:
+        """Whether what was once agreed with a peer says nothing about this save."""
+        game = self.game(game_key)
+        return bool(game.get("forgotten")) and peer_id not in game["last_sync"]
+
+    def set_player(self, game: str, user: str, at: float, game_key: str) -> bool:
+        """Note who played a game here last. True if it used to be someone else.
+
+        Users of one device usually share the save folder. What is in it then
+        does not continue the versions this user had synced before.
+        """
+        with self._lock:
+            before = self._data["players"].get(game)
+            if before == {"user": user, "at": at}:
+                return False
+            changed = before is not None and before["user"] != user
+            if changed:
+                self._forget(self.game(game_key))
+            self._data["players"][game] = {"user": user, "at": at}
+            self.save()
+            return changed
+
+    def player(self, game: str) -> Dict[str, Any]:
+        return dict(self._data["players"].get(game) or {})
+
+    def link(self, game: str) -> str:
+        """The game this one was matched with by hand, or ""."""
+        return str(self._data["links"].get(game) or "")
+
+    def set_link(self, game: str, target: str) -> None:
+        with self._lock:
+            if target:
+                self._data["links"][game] = target
+            else:
+                self._data["links"].pop(game, None)
+            self.save()
+
+    def adopt(self, game_key: str, name: str) -> bool:
+        """Take over the choices stored under a game's name, before version 0.6.
+
+        The sync history stays behind until ``adopt_history``: only one of the
+        games with that name is the one it belongs to.
+        """
+        with self._lock:
+            old = self._data["games"].get(name)
+            if old is None or game_key in self._data["games"]:
+                return False
+            self.copy_choices(old, game_key)
+            return True
+
+    def forget_history(self, game_key: str) -> None:
+        with self._lock:
+            self._forget(self.game(game_key))
+            self.save()
+
+    def set_names(self, game_key: str, name: str, user_name: str) -> None:
+        """What a receiver calls a game, as told by the devices that have it."""
+        with self._lock:
+            game = self.game(game_key)
+            names = {k: v for k, v in (("name", name), ("user_name", user_name)) if v}
+            if any(game.get(k) != v for k, v in names.items()):
+                game.update(names)
+                self.save()
+
+    def copy_choices(self, source: Dict[str, Any], game_key: str) -> None:
+        """Give a game the choices of another, but none of its history."""
+        with self._lock:
+            game = self.game(game_key)
+            for field in ("manual_path", "enabled", "auto_sync", "excludes"):
+                if field in source:
+                    game[field] = source[field]
+            self.save()
+
+    def adopt_history(self, game_key: str, name: str) -> None:
+        with self._lock:
+            old, game = self.game(name), self.game(game_key)
+            for field, empty in (("last_sync", {}), ("held", [])):
+                game[field], old[field] = old[field], empty
             self.save()
 
     def set_game_enabled(self, game_key: str, enabled: bool) -> None:

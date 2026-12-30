@@ -22,6 +22,9 @@ HEADER_PROTOCOL = "X-SaveSync-Protocol"
 #: JSON list of the sync rules in force, see :mod:`savesync.rules`.
 HEADER_RULES = "X-SaveSync-Rules"
 
+#: JSON with the readable names of the game and the Steam user.
+HEADER_NAMES = "X-SaveSync-Names"
+
 # Sync directions.
 DIRECTION_UPLOAD = "upload"
 DIRECTION_DOWNLOAD = "download"

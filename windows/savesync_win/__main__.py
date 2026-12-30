@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import os
 import sys
+import webbrowser
 from pathlib import Path
 
 # When frozen by PyInstaller the shared core is bundled; in a source checkout it
@@ -21,7 +22,9 @@ _PY_MODULES = _REPO_ROOT / "py_modules"
 if _PY_MODULES.is_dir():
     sys.path.insert(0, str(_PY_MODULES))
 
-from savesync_win.app import SaveSyncApp, configure_logging  # noqa: E402
+from savesync_win.app import (  # noqa: E402
+    UI_PORT, SaveSyncApp, already_running, configure_logging,
+)
 
 
 def parse_args(argv=None):
@@ -64,6 +67,10 @@ async def _run(args) -> int:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    if already_running():
+        if not args.no_browser:
+            webbrowser.open(f"http://127.0.0.1:{UI_PORT}/")
+        return 0
     configure_logging(args.verbose)
 
     if os.name == "nt":

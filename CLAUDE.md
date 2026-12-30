@@ -29,12 +29,17 @@ scripts/package_plugin.sh
 # Windows companion from source — run from the repo root so py_modules is importable
 python -m savesync_win --console
 
+# Receiver (Linux, macOS, Windows), and its zip for Python or Docker
+python receiver/savesync_receiver run
+python scripts/package_receiver.py
+pyinstaller receiver/Receiver.spec --noconfirm
+
 # Build SaveSync.exe (Windows only)
 pip install -r windows/requirements-build.txt
 pyinstaller windows/SaveSync.spec --noconfirm --clean
 ```
 
-CI additionally runs `python -m compileall -q main.py py_modules windows` and tests against
+CI additionally runs `python -m compileall -q main.py py_modules windows receiver` and tests against
 Python 3.11 (SteamOS) and 3.12 (the Windows build). Keep the code working on both.
 
 ## Architecture
@@ -64,7 +69,9 @@ in launch options) and `steamapps.py` (installed Steam games without cloud) → 
 → `provider.py` (`GameEntry` list, 30s cache). Everything downstream — server, client, engine —
 works with `GameEntry` and never branches on platform again.
 
-Games are matched across devices by `game_key` = `slugify(shortcut name)`. The same shortcut name
+Games are matched across devices by `game_key` = `<account>.steam-<app id>` or
+`<account>.shortcut-<slug>` (`identity.py`; `name_key` is the bare slug, for the databases only).
+`game_id` is the part after the dot before a manual link is applied. The same shortcut name
 on both devices must produce the same key; that is the whole matching mechanism.
 
 ### Steam games without Steam Cloud
@@ -76,6 +83,20 @@ docstring). An app that cannot be read is **unknown, never cloudless**: syncing 
 Cloud also handles means two writers on one save. For the same reason a `ufs` quota counts as
 cloud even when the store does not advertise it. Game start/stop events identify Steam games by
 app id, not by name.
+
+### Whose save it is
+
+Steam users of one device share save folders, so `provider._owner` attributes each folder to
+the last user who played, and an entry whose owner is not signed in gets no `save_path`. When
+the owner changes, `Store.set_player` marks the history as forgotten **on both sides** (the
+manifest's `forgotten`): peers still remember the old agreement, and going by it would send
+one user's save over another's.
+
+### The receiver
+
+`receiver/savesync_receiver/` runs the same server, client and engine with its own provider,
+whose games are the folders it holds. `ReceiverProvider.get` accepts any key `split_key`
+accepts and nothing else, because keys come from the network and become paths.
 
 ### When the curated database misses
 

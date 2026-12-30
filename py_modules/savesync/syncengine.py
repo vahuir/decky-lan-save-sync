@@ -144,7 +144,8 @@ class SyncEngine:
                 "app_name": local_entry.app_name,
                 "state": "remote_missing",
                 "reason": "The other device does not have this game in its list. It needs to be "
-                "a non-Steam shortcut or an installed Steam game without Steam Cloud.",
+                "a non-Steam shortcut or an installed Steam game without Steam Cloud, of the same "
+                "Steam user. If it is there from another source, link the two.",
                 "needs_user_choice": False,
                 "local_files": local.file_count,
                 "local_size": local.total_size,
@@ -160,8 +161,15 @@ class SyncEngine:
         local, remote = local.without(shared), remote.without(shared)
 
         ancestor = self.store.last_sync_digest(game_key, peer["device_id"])
+        # Either save may have been replaced by an unrelated one, such as another
+        # Steam user's. What was agreed before then proves nothing.
+        forgotten = bool(remote_meta.get("forgotten")) or self.store.history_forgotten(
+            game_key, peer["device_id"]
+        )
+        if forgotten:
+            ancestor = None
         decision = mf.decide(local, remote, ancestor)
-        if decision.state == mf.CONFLICT:
+        if decision.state == mf.CONFLICT and not forgotten:
             decision = self._settle(decision, local, remote, game_key, peer, remote_meta)
 
         payload = decision.to_dict()
@@ -232,6 +240,8 @@ class SyncEngine:
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Tell the devices that answer from the ones that are off, all at once."""
 
+        problems: Dict[str, str] = {}
+
         async def answers(peer: Dict[str, Any]) -> bool:
             if not peer.get("address"):
                 return False
@@ -239,13 +249,17 @@ class SyncEngine:
                 await self.client.probe(peer["address"], int(peer.get("port") or 0))
             except PeerUnavailable:
                 return False
-            except ProtocolError:
-                pass  # It is there; the sync itself will say what is wrong.
+            except ProtocolError as exc:
+                problems[peer["device_id"]] = str(exc)
             return True
 
         up = await asyncio.gather(*(answers(peer) for peer in peers))
         return (
-            [peer for peer, ok in zip(peers, up) if ok],
+            [
+                {**peer, "problem": problems.get(peer["device_id"], "")}
+                for peer, ok in zip(peers, up)
+                if ok
+            ],
             [peer for peer, ok in zip(peers, up) if not ok],
         )
 
@@ -290,6 +304,8 @@ class SyncEngine:
 
         async def compare(peer: Dict[str, Any]) -> Dict[str, Any]:
             try:
+                if peer.get("problem"):
+                    raise ProtocolError(peer["problem"])
                 status = await self._compare(peer, game_key, refresh=False, local=local)
             except Exception as exc:  # One device's trouble must not stop the rest.
                 status = self._failure(game_key, exc)

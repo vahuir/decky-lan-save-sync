@@ -29,6 +29,8 @@ hiddenimports = [
     "savesync.appinfo",
     "savesync.archive",
     "savesync.autosync",
+    "savesync.identity",
+    "savesync.users",
     "savesync.client",
     "savesync.discovery",
     "savesync.gamedb",

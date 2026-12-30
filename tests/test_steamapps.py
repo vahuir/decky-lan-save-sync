@@ -12,7 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 from savesync import appinfo, paths  # noqa: E402
 from savesync.appinfo import AppInfoReader, parse_shard, parse_single, supports_cloud  # noqa: E402
 from savesync.gamedb import GameDB  # noqa: E402
+from savesync.identity import STEAM64_BASE  # noqa: E402
 from savesync.provider import GameProvider  # noqa: E402
+from savesync.shortcuts import Shortcut  # noqa: E402
 from savesync.state import Store  # noqa: E402
 from savesync.steamapps import load_cloudless_games, load_launch_options  # noqa: E402
 
@@ -161,7 +163,7 @@ class SteamTree(unittest.TestCase):
 
     def write_launch_options(self, user, app_id, options, played):
         config = self.steam / "userdata" / user / "config"
-        config.mkdir(parents=True)
+        config.mkdir(parents=True, exist_ok=True)
         escaped = options.replace("\\", "\\\\").replace('"', '\\"')
         (config / "localconfig.vdf").write_text(
             '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
@@ -211,6 +213,9 @@ class EnumerationTests(SteamTree):
         self.assertEqual(load_launch_options(self.steam), {10: "NEW=1 %command%"})
 
 
+GAME, NATIVE = "111.steam-10", "111.steam-50"
+
+
 class ProviderTests(SteamTree):
     """The Linux side, where a Steam game lives in its own prefix."""
 
@@ -222,6 +227,7 @@ class ProviderTests(SteamTree):
         ):
             target.start()
             self.addCleanup(target.stop)
+        (self.steam / "userdata" / "111").mkdir(parents=True)
         self.store = Store(self.root / "state.json", "linux")
         self.provider = GameProvider(self.store, GameDB(), logger=self.logs.append)
 
@@ -233,7 +239,7 @@ class ProviderTests(SteamTree):
 
     def test_resolves_save_in_the_games_prefix(self):
         save = self.make_save(self.steamapps / "compatdata" / "10")
-        entry = self.provider.get("cloudless")
+        entry = self.provider.get(GAME)
         self.assertEqual((entry.origin, entry.save_path), ("steam", str(save)))
         self.assertEqual(entry.to_dict()["origin"], "steam")
 
@@ -244,37 +250,37 @@ class ProviderTests(SteamTree):
         self.write_launch_options(
             "111", 10, f'STEAM_COMPAT_DATA_PATH="{moved.as_posix()}" %command%', played=1
         )
-        entry = self.provider.get("cloudless")
+        entry = self.provider.get(GAME)
         self.assertEqual(entry.prefix_source, "launch_options")
         self.assertEqual(Path(entry.save_path), save)
 
     def test_native_game_explains_itself_and_accepts_a_manual_folder(self):
-        entry = self.provider.get("native")
+        entry = self.provider.get(NATIVE)
         self.assertFalse(entry.is_resolved)
         self.assertIn("Linux version", entry.unresolved_reason)
 
         folder = self.root / "native-saves"
         folder.mkdir()
-        self.store.set_manual_path("native", str(folder))
-        entry = self.provider.get("native", refresh=True)
+        self.store.set_manual_path(NATIVE, str(folder))
+        entry = self.provider.get(NATIVE, refresh=True)
         self.assertEqual((entry.save_path, entry.save_source), (str(folder), "manual"))
 
     def test_manual_folder_is_checked_and_forgets_the_last_sync(self):
         save = self.make_save(self.steamapps / "compatdata" / "10")
-        self.store.record_sync("cloudless", "pc", "digest", "upload")
+        self.store.record_sync(GAME, "pc", "digest", "upload")
         for bad in (save.parent, self.steam, self.root / "missing", Path("relative")):
             with self.subTest(bad), self.assertRaises(ValueError):
-                self.provider.set_manual_path("cloudless", str(bad))
-        self.assertEqual(self.store.last_sync_digest("cloudless", "pc"), "digest")
+                self.provider.set_manual_path(GAME, str(bad))
+        self.assertEqual(self.store.last_sync_digest(GAME, "pc"), "digest")
 
         other = self.root / "other"
         other.mkdir()
-        self.provider.set_manual_path("cloudless", str(other))
-        self.assertEqual(self.provider.get("cloudless").save_path, str(other))
-        self.assertIsNone(self.store.last_sync_digest("cloudless", "pc"))
+        self.provider.set_manual_path(GAME, str(other))
+        self.assertEqual(self.provider.get(GAME).save_path, str(other))
+        self.assertIsNone(self.store.last_sync_digest(GAME, "pc"))
 
-        self.provider.set_manual_path("cloudless", "")
-        self.assertEqual(self.provider.get("cloudless").save_path, str(save))
+        self.provider.set_manual_path(GAME, "")
+        self.assertEqual(self.provider.get(GAME).save_path, str(save))
 
     def test_browsing_a_save_shows_what_is_left_out(self):
         save = self.make_save(self.steamapps / "compatdata" / "10")
@@ -282,23 +288,136 @@ class ProviderTests(SteamTree):
         (save / "Config" / "video.ini").write_text("1234")
         (save / "Logs").mkdir()
         (save / "Logs" / "a.log").write_text("never synced")
-        self.provider.set_rules("cloudless", ["Config\\"])
+        self.provider.set_rules(GAME, ["Config\\"])
 
-        listing = self.provider.browse_save("cloudless")
+        listing = self.provider.browse_save(GAME)
         self.assertEqual(
             [(i["path"], i["is_folder"], i["size"], i["rule"]) for i in listing["items"]],
             [("Config", True, 4, "Config/"), ("slot1.sav", False, 1, "")],
         )
         self.assertEqual(listing["rules"], ["Config/"])
-        inside = self.provider.browse_save("cloudless", "Config")
+        inside = self.provider.browse_save(GAME, "Config")
         self.assertEqual(inside["items"][0]["path"], "Config/video.ini")
-        self.assertEqual(set(self.provider.manifest("cloudless").files), {"slot1.sav"})
+        self.assertEqual(set(self.provider.manifest(GAME).files), {"slot1.sav"})
         with self.assertRaises(ValueError):
-            self.provider.browse_save("cloudless", "../..")
+            self.provider.browse_save(GAME, "../..")
 
     def test_lookup_by_app_id_ignores_cloud_games(self):
-        self.assertEqual(self.provider.get_steam_app(10).game_key, "cloudless")
+        self.assertEqual(self.provider.get_steam_app(10).game_key, GAME)
         self.assertIsNone(self.provider.get_steam_app(20))
+
+    # -- several Steam users -------------------------------------------------
+
+    def played(self, user, at):
+        self.write_launch_options(user, 10, "", played=at)
+
+    def sign_in(self, user, name="Ana"):
+        config = self.steam / "config"
+        config.mkdir(exist_ok=True)
+        (config / "loginusers.vdf").write_text(
+            f'"users" {{ "{int(user) + STEAM64_BASE}" '
+            f'{{ "PersonaName" "{name}" "timestamp" "5" }} }}',
+            encoding="utf-8",
+        )
+
+    def game(self):
+        return self.provider.get_steam_app(10, refresh=True)
+
+    def test_a_save_belongs_to_the_last_user_who_played(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.played("111", 5)
+        self.played("222", 9)
+        self.sign_in("222", "Luis")
+        entry = self.game()
+        self.assertEqual((entry.game_key, entry.user_name), ("222.steam-10", "Luis"))
+        self.assertTrue(entry.is_resolved)
+
+    def test_another_users_save_is_left_alone(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.played("111", 9)
+        self.played("222", 5)
+        self.sign_in("222")
+        entry = self.game()
+        self.assertEqual(entry.game_key, GAME)
+        self.assertEqual((entry.is_resolved, entry.other_user), (False, True))
+        self.assertTrue(self.provider.manifest(entry.game_key).is_empty)
+
+    def test_nobodys_save_is_left_alone(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.played("111", 0)
+        self.played("222", 0)
+        self.sign_in("222")
+        self.assertFalse(self.game().is_resolved)
+        self.assertIn("Play it once", self.game().unresolved_reason)
+
+    def test_taking_over_a_save_forgets_what_was_synced_before(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.played("111", 9)
+        self.played("222", 5)
+        self.sign_in("222")
+        self.store.record_sync("222.steam-10", "pc", "digest", "upload")
+        # Steam has not written the new play time down yet.
+        self.assertTrue(self.provider.note_opened(self.game()))
+        entry = self.game()
+        self.assertEqual((entry.game_key, entry.is_resolved), ("222.steam-10", True))
+        self.assertIsNone(self.store.last_sync_digest("222.steam-10", "pc"))
+        self.assertTrue(self.store.history_forgotten("222.steam-10", "pc"))
+        self.assertFalse(self.provider.note_opened(entry))
+
+    def test_switching_users_is_noticed_without_a_rescan(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.assertTrue(self.provider.get_steam_app(10).is_resolved)
+        self.provider.users.reported = "222"
+        self.assertFalse(self.provider.get_steam_app(10).is_resolved)
+
+    # -- ids -----------------------------------------------------------------
+
+    def test_what_was_stored_by_name_is_kept(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.store.set_game_auto_sync("cloudless", False)
+        self.store.set_game_rules("cloudless", ["*.ini"])
+        self.store.record_sync("cloudless", "pc", "digest", "upload")
+        self.assertFalse(self.provider.get(GAME).auto_sync)
+        self.assertEqual(self.provider.rules_for(GAME), ("*.ini",))
+        self.assertEqual(self.store.last_sync_digest(GAME, "pc"), "digest")
+        self.assertEqual(self.store.held_versions(GAME), ["digest"])
+        self.assertFalse(self.store.history_forgotten(GAME, "pc"))
+        # Only once: the old record must not come back over newer choices.
+        self.store.set_game_auto_sync(GAME, True)
+        self.assertTrue(self.provider.get(GAME, refresh=True).auto_sync)
+
+    def test_shortcut_and_steam_install_of_one_game(self):
+        save = self.make_save(self.steamapps / "compatdata" / "10")
+        shortcut = Shortcut(
+            app_id=77, app_name="Cloudless", exe="", start_dir="", steam_user_id="111",
+            app_id_candidates=[77],
+        )
+        with mock.patch("savesync.provider.load_shortcuts", return_value=[shortcut]):
+            keys = lambda: {g.game_key for g in self.provider.list_games(True)}  # noqa: E731
+            self.assertEqual(keys(), {GAME, NATIVE, "111.shortcut-cloudless"})
+            self.assertEqual(
+                self.provider.find("Cloudless", 0).game_key, "111.shortcut-cloudless"
+            )
+            self.assertEqual(self.provider.find("Cloudless", 10).game_key, GAME)
+            # Two entries for one folder would fight over it.
+            self.store.set_manual_path("111.shortcut-cloudless", str(save))
+            self.assertEqual(keys(), {GAME, NATIVE})
+
+    def test_linking_with_a_game_from_another_source(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        self.store.record_sync(GAME, "pc", "digest", "upload")
+        self.provider.set_rules(GAME, ["*.ini"])
+        self.provider.set_link(GAME, "shortcut-cloudless")
+        entry = self.provider.get("111.shortcut-cloudless")
+        self.assertEqual((entry.link, entry.game_id), ("shortcut-cloudless", "steam-10"))
+        self.assertEqual(self.provider.rules_for(entry.game_key), ("*.ini",))
+        self.assertIsNone(self.store.last_sync_digest(entry.game_key, "pc"))
+        self.assertEqual(self.provider.get_steam_app(10).game_key, entry.game_key)
+        for bad in ("../x", "steam-10", "Balatro"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.provider.set_link(entry.game_key, bad)
+        self.provider.set_link(entry.game_key, "")
+        self.assertIsNotNone(self.provider.get(GAME))
 
     def test_can_be_turned_off(self):
         self.store.set_setting("steam_games_enabled", False)

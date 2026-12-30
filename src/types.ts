@@ -15,6 +15,12 @@ export interface Game {
   game_key: string;
   app_name: string;
   app_id: number;
+  /** The game this one was matched with by hand, or "". */
+  link: string;
+  user_id: string;
+  user_name: string;
+  /** The save here belongs to another Steam user, so it is left alone. */
+  other_user: boolean;
   /** "steam" is an installed Steam game that has no Steam Cloud support. */
   origin: "shortcut" | "steam";
   save_path: string;
@@ -36,6 +42,13 @@ export interface Game {
   last_play_time: number;
   is_resolved: boolean;
   candidates: SaveCandidate[];
+}
+
+/** A game on other devices that this one could be. */
+export interface LinkOption {
+  game: string;
+  app_name: string;
+  devices: string[];
 }
 
 /** One file or folder inside a save folder. */

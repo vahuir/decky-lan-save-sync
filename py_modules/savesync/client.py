@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import aiohttp
 
 from . import protocol
 from .archive import apply_archive, backup_directory, pack_directory
+from .identity import split_key
 from .manifest import Manifest
 from .protocol import AuthError, PeerUnavailable, ProtocolError
 from .rules import Rules, combine, to_header
+from .util import slugify
 from .version import PROTOCOL_VERSION, VERSION
 
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=None, connect=6, sock_read=120)
@@ -132,6 +135,41 @@ class SyncClient:
                     return await response.json()
         except aiohttp.ClientError as exc:
             raise PeerUnavailable(str(exc)) from exc
+
+    async def link_options(self, peers: List[Dict[str, Any]], game_key: str) -> List[Dict[str, Any]]:
+        """Games on other devices that this one could be, the likeliest first.
+
+        Needed when a game comes from Steam on one device and was added by hand
+        on another: nothing in their ids says they are the same.
+        """
+        games = await asyncio.to_thread(self.provider.list_games)
+        entry = next((game for game in games if game.game_key == game_key), None)
+        if entry is None:
+            return []
+        here = {game.game_key for game in games}
+
+        async def ask(peer: Dict[str, Any]):
+            try:
+                return peer, (await self.remote_games(peer)).get("games") or []
+            except (PeerUnavailable, ProtocolError, AuthError):
+                return peer, []
+
+        options: Dict[str, Dict[str, Any]] = {}
+        for peer, theirs in await asyncio.gather(*(ask(peer) for peer in peers)):
+            for game in theirs:
+                key = str(game.get("game_key") or "")
+                parts = split_key(key)
+                if parts is None or parts[0] != entry.user_id or key in here:
+                    continue
+                name = str(game.get("app_name") or parts[1])
+                option = options.setdefault(
+                    parts[1], {"game": parts[1], "app_name": name, "devices": []}
+                )
+                option["devices"].append(peer.get("name", ""))
+        return sorted(
+            options.values(),
+            key=lambda o: (slugify(o["app_name"]) != entry.name_key, o["app_name"].lower()),
+        )
 
     async def running_games(self, peer: Dict[str, Any]) -> Set[str]:
         """The games open on the peer. Versions before 0.5.1 cannot tell."""
@@ -272,6 +310,9 @@ class SyncClient:
             )
             headers = {**self._auth_headers(peer), **self._rules_header(rules)}
             headers["Content-Type"] = "application/gzip"
+            headers[protocol.HEADER_NAMES] = json.dumps(
+                {"game": entry.app_name, "user": entry.user_name}
+            )
 
             async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
                 with open(bundle, "rb") as handle:

@@ -24,6 +24,7 @@ del sys.modules["decky"]
 
 from savesync.provider import GameEntry  # noqa: E402
 from savesync.state import Store  # noqa: E402
+from savesync.util import slugify  # noqa: E402
 
 
 class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
@@ -40,17 +41,19 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
             return_value=[{"action": "none", "ok": True, "peer_name": "PC"}]
         )
 
-        def entry(*_args):
+        def entry(name="Game", *_args):
+            key = slugify(name)
             return GameEntry(
-                game_key="game",
-                app_name="Game",
+                game_key=key,
+                app_name=name,
                 save_path="/saves",
-                auto_sync=self.plugin.store.game("game")["auto_sync"],
+                auto_sync=self.plugin.store.game(key)["auto_sync"],
             )
 
         self.plugin.provider = mock.Mock()
         self.plugin.provider.get.side_effect = entry
-        self.plugin.provider.get_steam_app.side_effect = entry
+        self.plugin.provider.find.side_effect = entry
+        self.plugin.provider.note_opened.return_value = False
 
     async def test_syncs_by_default(self):
         await self.plugin.on_game_event("Game", False)
@@ -95,13 +98,19 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
             options = self.plugin.engine.sync_everywhere.await_args.kwargs
             self.assertEqual(options, {"automatic": True, "launching": running})
 
+    async def test_launching_over_another_users_save_does_not_send_it(self):
+        self.plugin.provider.note_opened.return_value = True
+        self.assertIn("skipped", await self.plugin.on_game_event("Game", True))
+        self.plugin.engine.sync_everywhere.assert_not_awaited()
+        self.assertEqual(self.plugin.store.running_games, {"game"})
+
     async def test_choice_survives_a_restart(self):
         await self.plugin.set_game_auto_sync("game", False)
         self.assertFalse(Store(self.state_path, "linux").game("game")["auto_sync"])
 
     async def test_steam_game_with_cloud_is_skipped(self):
-        self.plugin.provider.get_steam_app.side_effect = None
-        self.plugin.provider.get_steam_app.return_value = None
+        self.plugin.provider.find.side_effect = None
+        self.plugin.provider.find.return_value = None
         result = await self.plugin.on_game_event("Game", False, 20)
         self.assertIn("skipped", result)
         self.plugin.engine.sync_everywhere.assert_not_awaited()

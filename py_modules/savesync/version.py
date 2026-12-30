@@ -5,5 +5,5 @@ only when the wire format changes in a way that is not backwards compatible;
 peers refuse to sync across a mismatch rather than risk corrupting saves.
 """
 
-VERSION = "0.5.1"
-PROTOCOL_VERSION = 1
+VERSION = "0.6.0"
+PROTOCOL_VERSION = 2

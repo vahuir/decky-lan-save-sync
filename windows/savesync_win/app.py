@@ -12,9 +12,11 @@ Runs two servers:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sys
 import time
+import urllib.request
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -33,11 +35,10 @@ from savesync.provider import GameProvider
 from savesync.server import SyncServer
 from savesync.state import DEFAULT_PORT, Store
 from savesync.syncengine import SyncEngine
-from savesync.util import slugify
 from savesync.version import VERSION
 from savesync.wikidb import WikiCache
 
-from . import running
+from . import running, startup
 from .paths_win import bundled, data_dir, log_file, runtime_dir, state_file
 
 UI_PORT = 42139
@@ -58,6 +59,18 @@ def configure_logging(verbose: bool = False) -> None:
         handlers=handlers,
         force=True,
     )
+
+
+def already_running() -> bool:
+    """Whether this user's SaveSync is open. Two would overwrite each other's state."""
+    try:
+        ours = json.loads(state_file().read_text(encoding="utf-8"))["device_id"]
+        # No proxies: this never leaves the computer.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{UI_PORT}/api/status", timeout=5) as response:
+            return json.load(response)["device_id"] == ours
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 class SaveSyncApp:
@@ -98,6 +111,10 @@ class SaveSyncApp:
     async def start(self) -> None:
         LOG.info("Local Saves Sync (Windows) %s starting", VERSION)
         LOG.info("%d games in the save database", len(self.db))
+        try:
+            startup.follow_moved_exe()
+        except OSError as exc:
+            LOG.warning("could not update the start with Windows: %s", exc)
 
         # Before anything can sync: games may be open already.
         self._watcher = asyncio.create_task(self._watch_games())
@@ -146,23 +163,38 @@ class SaveSyncApp:
         """Track which games are open, and sync each one when it closes."""
         folders: Dict[str, str] = {}
         listed = 0.0
+        opened: Dict[str, str] = {}  # This PC's id of each open game, and its key.
         while True:
             try:
                 if not listed or time.monotonic() - listed > FOLDERS_INTERVAL:
                     games = await asyncio.to_thread(self.provider.list_games, False)
-                    folders = {game.game_key: game.install_dir for game in games}
+                    folders = {game.game_id: game.install_dir for game in games}
                     listed = time.monotonic()
                 programs = await asyncio.to_thread(running.program_paths)
                 now = running.running_games(folders, programs)
-                closed = self.store.running_games - now
-                if now != self.store.running_games:
-                    self.store.running_games = now
+                for game_id in now - set(opened):
+                    opened[game_id] = await asyncio.to_thread(self._game_opened, game_id)
+                closed = [opened.pop(game_id) for game_id in set(opened) - now]
+                keys = set(filter(None, opened.values()))
+                if keys != self.store.running_games:
+                    self.store.running_games = keys
                     self.revision += 1
-                for game_key in closed:
+                for game_key in filter(None, closed):
                     await self._game_closed(game_key)
             except Exception as exc:
                 LOG.warning("could not check which games are open: %s", exc)
             await asyncio.sleep(WATCH_INTERVAL)
+
+    def _game_opened(self, game_id: str) -> str:
+        """The key of a game that was just opened, now the signed-in user's."""
+
+        def find():
+            return next((g for g in self.provider.list_games() if g.game_id == game_id), None)
+
+        entry = find()
+        if entry and self.provider.note_opened(entry):
+            entry = find()
+        return entry.game_key if entry else ""
 
     async def _game_closed(self, game_key: str) -> None:
         if not self.store.get_setting("auto_sync_on_game_close", True):
@@ -223,6 +255,9 @@ class SaveSyncApp:
         app.router.add_post("/api/sync-rules", self._ui_sync_rules)
         app.router.add_post("/api/game-enabled", self._ui_game_enabled)
         app.router.add_post("/api/game-auto-sync", self._ui_game_auto_sync)
+        app.router.add_post("/api/link-options", self._ui_link_options)
+        app.router.add_post("/api/game-link", self._ui_game_link)
+        app.router.add_post("/api/startup", self._ui_startup)
         app.router.add_post("/api/quit", self._ui_quit)
 
         self._ui_runner = web.AppRunner(app, access_log=None)
@@ -310,6 +345,22 @@ class SaveSyncApp:
         self.provider.invalidate()
         return web.json_response({"ok": True, "auto_sync": auto_sync})
 
+    async def _ui_link_options(self, request: web.Request) -> web.Response:
+        """Games on other devices this one can be matched with by hand."""
+        body = await self._json_body(request)
+        options = await self.client.link_options(self._live_peers(), str(body["game_key"]))
+        return web.json_response({"ok": True, "options": options})
+
+    async def _ui_game_link(self, request: web.Request) -> web.Response:
+        body = await self._json_body(request)
+        try:
+            await asyncio.to_thread(
+                self.provider.set_link, str(body["game_key"]), str(body.get("target") or "")
+            )
+            return web.json_response({"ok": True})
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
     async def _ui_manual_path(self, request: web.Request) -> web.Response:
         """Point a game at a folder; an empty path goes back to the detected one."""
         body = await self._json_body(request)
@@ -356,6 +407,11 @@ class SaveSyncApp:
             {
                 "version": VERSION,
                 "revision": self.revision,
+                # Not a stored setting: Windows and its Task Manager can change it too.
+                "startup": {
+                    "available": bool(startup.command()),
+                    "enabled": startup.is_enabled(),
+                },
                 "device_id": self.store.device_id,
                 "device_name": self.store.device_name,
                 "platform": "windows",
@@ -440,9 +496,26 @@ class SaveSyncApp:
                 self.provider.invalidate()
         return web.json_response({"ok": True, "settings": self.store.settings})
 
+    async def _ui_startup(self, request: web.Request) -> web.Response:
+        """Start with Windows, or stop doing so."""
+        body = await self._json_body(request)
+        if not startup.command():
+            return web.json_response(
+                {"ok": False, "error": "Only SaveSync.exe can start with Windows."}, status=400
+            )
+        try:
+            startup.set_enabled(bool(body["enabled"]))
+        except OSError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "enabled": startup.is_enabled()})
+
     async def _ui_backups(self, request: web.Request) -> web.Response:
-        game_key = slugify(request.query.get("game_key", ""))
-        return web.json_response({"backups": list_backups(self.runtime / "backups", game_key)})
+        entry = await asyncio.to_thread(self.provider.get, request.query.get("game_key", ""))
+        root = self.runtime / "backups"
+        # Before version 0.6 they were filed under the game's name.
+        labels = [entry.game_key, entry.name_key] if entry else []
+        backups = [b for label in labels if label for b in list_backups(root, label)]
+        return web.json_response({"backups": backups})
 
     async def _ui_quit(self, request: web.Request) -> web.Response:
         asyncio.create_task(self.stop())

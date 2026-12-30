@@ -4,6 +4,7 @@ import { callable } from "@decky/api";
 import type {
   Backup,
   Game,
+  LinkOption,
   Result,
   SaveListing,
   Settings,
@@ -65,6 +66,14 @@ export const getBackups =
   callable<[game_key: string], Result<{ backups: Backup[] }>>("get_backups");
 export const restoreBackup =
   callable<[game_key: string, backup_path: string], Result<{ written: number }>>("restore_backup");
+
+export const getLinkOptions =
+  callable<[game_key: string], Result<{ options: LinkOption[] }>>("get_link_options");
+/** Treats a game as the same as another; "" removes the link. */
+export const setGameLink = callable<[game_key: string, target: string], Result<{}>>("set_game_link");
+
+/** The 64-bit Steam id of whoever is signed in. */
+export const setSteamUser = callable<[steam_id: string], Result<{}>>("set_steam_user");
 
 /** Replaces what the backend believes is open. */
 export const setRunningGames = callable<

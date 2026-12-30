@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass, asdict
 from typing import Callable, Dict, List, Optional
 
+from .version import PROTOCOL_VERSION
+
 MULTICAST_GROUP = "239.255.42.99"
 DISCOVERY_PORT = 42138
 ANNOUNCE_INTERVAL = 4.0
@@ -128,7 +130,7 @@ class DiscoveryService:
         platform: str,
         api_port: int,
         version: str = "",
-        protocol: int = 1,
+        protocol: int = PROTOCOL_VERSION,
         on_change: Optional[Callable[[], None]] = None,
         logger: Optional[Callable[[str], None]] = None,
     ):

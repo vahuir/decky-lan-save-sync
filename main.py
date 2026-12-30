@@ -22,7 +22,7 @@ PLUGIN_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(PLUGIN_DIR / "py_modules"))
 
 from savesync import protocol  # noqa: E402
-from savesync.archive import list_backups  # noqa: E402
+from savesync.archive import list_backups, restore_backup  # noqa: E402
 from savesync.autosync import AutoSync  # noqa: E402
 from savesync.client import SyncClient  # noqa: E402
 from savesync.discovery import DiscoveryService  # noqa: E402
@@ -33,7 +33,7 @@ from savesync.provider import GameProvider  # noqa: E402
 from savesync.server import SyncServer  # noqa: E402
 from savesync.state import DEFAULT_PORT, Store  # noqa: E402
 from savesync.syncengine import SyncEngine  # noqa: E402
-from savesync.util import slugify  # noqa: E402
+from savesync.identity import account_id  # noqa: E402
 from savesync.version import VERSION  # noqa: E402
 from savesync.wikidb import WikiCache  # noqa: E402
 
@@ -176,7 +176,12 @@ class Plugin:
         )
 
     def _on_remote_change(self, game_key: str, peer_name: str):
-        asyncio.create_task(decky.emit(EVT_SYNC, "received", peer_name, game_key))
+        async def tell():
+            entry = await asyncio.to_thread(self.provider.get, game_key)
+            name = entry.app_name if entry else game_key
+            await decky.emit(EVT_SYNC, "received", peer_name, name)
+
+        asyncio.create_task(tell())
 
     def _live_peer(self, device_id: str) -> Dict[str, Any]:
         """A stored peer, with its address refreshed from discovery.
@@ -309,6 +314,18 @@ class Plugin:
         self.provider.invalidate()
         return {"ok": True, "game_key": game_key, "auto_sync": auto_sync}
 
+    async def get_link_options(self, game_key: str) -> Dict[str, Any]:
+        """Games on other devices this one can be matched with by hand."""
+        options = await self.client.link_options(self._live_peers(), game_key)
+        return {"ok": True, "options": options}
+
+    async def set_game_link(self, game_key: str, target: str) -> Dict[str, Any]:
+        try:
+            await asyncio.to_thread(self.provider.set_link, game_key, target)
+            return {"ok": True}
+        except ValueError as exc:
+            return self._error(exc)
+
     async def lookup_online(self, game_key: str = "") -> Dict[str, Any]:
         """Ask PCGamingWiki where a game keeps its saves.
 
@@ -392,7 +409,7 @@ class Plugin:
                 protocol.DIRECTION_UPLOAD,
                 protocol.DIRECTION_DOWNLOAD,
             ):
-                await decky.emit(EVT_SYNC, outcome["action"], outcome["peer_name"], game_key)
+                await decky.emit(EVT_SYNC, outcome["action"], outcome["peer_name"], app_name)
 
     async def sync_game(
         self, game_key: str, resolution: str = "", device_id: str = ""
@@ -426,12 +443,23 @@ class Plugin:
             decky.logger.error("sync_all failed: %s", traceback.format_exc())
             return self._error(exc)
 
-    async def _game_key_of(self, app_name: str, steam_app_id: int) -> str:
-        """The key of a game Steam mentions, or "" if Steam Cloud covers it."""
-        if not steam_app_id:
-            return slugify(app_name)
-        entry = await asyncio.to_thread(self.provider.get_steam_app, steam_app_id, False)
-        return entry.game_key if entry else ""
+    async def _opened(self, app_name: str, steam_app_id: int):
+        """The game Steam says was opened, and whether another user had it before.
+
+        ``None`` if Steam Cloud covers it or it is not one we know.
+        """
+        entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id)
+        if entry is None:
+            return None, False
+        changed = await asyncio.to_thread(self.provider.note_opened, entry)
+        if changed or entry.other_user:
+            entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id, True)
+        return entry, changed
+
+    async def set_steam_user(self, steam_id: str) -> Dict[str, Any]:
+        """Who Steam's own interface says is signed in."""
+        self.provider.users.reported = account_id(steam_id)
+        return {"ok": True}
 
     async def set_running_games(self, games: List[Dict[str, Any]]) -> Dict[str, Any]:
         """The games Steam says are open right now.
@@ -439,11 +467,12 @@ class Plugin:
         Corrects what the start and stop events left: one missed stop would
         otherwise keep that game from ever syncing.
         """
-        keys = [
-            await self._game_key_of(str(game["name"]), int(game.get("steam_app_id") or 0))
-            for game in games
-        ]
-        self.store.running_games = set(filter(None, keys))
+        keys = set()
+        for game in games:
+            entry, _ = await self._opened(str(game["name"]), int(game.get("steam_app_id") or 0))
+            if entry:
+                keys.add(entry.game_key)
+        self.store.running_games = keys
         return {"ok": True}
 
     async def on_game_event(
@@ -457,32 +486,35 @@ class Plugin:
         Mirrors Steam Cloud: pull before you play, push when you are done.
         """
         # Whatever the settings: other devices need to know what is open here.
-        opened = await self._game_key_of(app_name, steam_app_id)
-        if running and opened:
-            self.store.running_games.add(opened)
+        new_player = False
+        if running:
+            entry, new_player = await self._opened(app_name, steam_app_id)
+            if entry:
+                self.store.running_games.add(entry.game_key)
         else:
-            self.store.running_games.discard(opened)
+            entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id)
+            if entry:
+                self.store.running_games.discard(entry.game_key)
 
         setting = "auto_sync_on_game_launch" if running else "auto_sync_on_game_close"
         if not self.store.get_setting(setting, True):
             return {"ok": True, "skipped": "disabled"}
+        if new_player:
+            return {"ok": True, "skipped": "the save here was another Steam user's until now"}
 
-        if steam_app_id:
-            entry = await asyncio.to_thread(self.provider.get_steam_app, steam_app_id, True)
-            if entry is None:
-                return {"ok": True, "skipped": "Steam Cloud covers this game"}
-            game_key = entry.game_key
-        else:
-            game_key = slugify(app_name)
-            entry = await asyncio.to_thread(self.provider.get, game_key, True)
+        entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id, True)
+        if entry is None:
+            return {"ok": True, "skipped": "not a game this plugin syncs"}
+        game_key = entry.game_key
 
-        if entry is not None and not entry.auto_sync:
+        if not entry.auto_sync:
             return {"ok": True, "skipped": "automatic sync is off for this game"}
 
         if (
             entry is not None
             and entry.enabled
             and not entry.is_resolved
+            and not entry.other_user
             and self.store.get_setting("wiki_lookup_enabled", True)
         ):
             # The game we are about to sync is not in the shipped database.
@@ -504,16 +536,21 @@ class Plugin:
     # Backups
     # ------------------------------------------------------------------
 
+    def _backups(self, game_key: str) -> List[Dict[str, Any]]:
+        root = self.runtime_dir / "backups"
+        entry = self.provider.get(game_key)
+        # Before version 0.6 they were filed under the game's name.
+        older = list_backups(root, entry.name_key) if entry and entry.name_key else []
+        return list_backups(root, game_key) + older
+
     async def get_backups(self, game_key: str) -> Dict[str, Any]:
         return {
             "ok": True,
-            "backups": list_backups(self.runtime_dir / "backups", game_key),
+            "backups": await asyncio.to_thread(self._backups, game_key),
         }
 
     async def restore_backup(self, game_key: str, backup_path: str) -> Dict[str, Any]:
         """Roll a game's saves back to one of our own snapshots."""
-        from savesync.archive import apply_archive, backup_directory
-
         try:
             entry = await asyncio.to_thread(self.provider.get, game_key)
             if entry is None or not entry.save_path:
@@ -525,20 +562,14 @@ class Plugin:
             if not archive.resolve().is_relative_to(backup_root) or not archive.is_file():
                 return {"ok": False, "error": "unknown backup"}
 
-            await asyncio.to_thread(
-                backup_directory,
-                Path(entry.save_path),
-                self.runtime_dir / "backups",
-                game_key,
-                int(self.store.get_setting("backup_keep", 10)),
-            )
             result = await asyncio.to_thread(
-                apply_archive,
+                restore_backup,
                 archive,
                 Path(entry.save_path),
-                True,
-                rules=self.provider.rules_for(game_key),
-                restoring=True,
+                backup_root,
+                game_key,
+                int(self.store.get_setting("backup_keep", 10)),
+                self.provider.rules_for(game_key),
             )
             self.provider.invalidate()
             return {"ok": True, "written": result.written, "deleted": result.deleted}

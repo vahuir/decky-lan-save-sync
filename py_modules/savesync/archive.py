@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import tarfile
 import tempfile
 import time
@@ -116,6 +117,10 @@ def backup_directory(
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     destination = backup_dir / f"{stamp}{ARCHIVE_SUFFIX}"
+    copy = 2
+    while destination.exists():  # Two changes within a second.
+        destination = backup_dir / f"{stamp}_{copy}{ARCHIVE_SUFFIX}"
+        copy += 1
     pack_directory(root, destination, rules=rules)
     prune_backups(backup_dir, keep=keep)
     return str(destination)
@@ -161,6 +166,18 @@ def list_backups(backup_root: Path, label: str) -> List[dict]:
             }
         )
     return entries
+
+
+def restore_backup(
+    archive: Path, root: Path, backup_root: Path, label: str, keep: int = 10, rules: Rules = ()
+) -> ApplyResult:
+    """Put one of our own snapshots back, saving what is there now first."""
+    # Pruned only afterwards, or it could take the very snapshot we want.
+    saved = backup_directory(root, backup_root, label, keep=sys.maxsize)
+    result = apply_archive(archive, root, True, rules=rules, restoring=True)
+    if saved:
+        prune_backups(Path(saved).parent, keep=keep)
+    return result
 
 
 def apply_archive(

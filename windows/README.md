@@ -15,6 +15,11 @@ and run it. There is no installer and nothing is written outside
 The app lives in your system tray. Double-click the tray icon to open the
 interface at <http://127.0.0.1:42139/>.
 
+To have it start on its own when you sign in, turn on *Start with Windows* in its settings.
+It then starts in the tray, without opening the interface. Opening `SaveSync.exe` again
+while it is running only opens the interface of the one already running, so quit it before
+switching to a new version.
+
 ## Usage
 
 ```
