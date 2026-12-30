@@ -19,7 +19,7 @@ Wi-Fi drivers and routers drop multicast).
   "platform": "linux",
   "kind": "handheld",
   "port": 42137,
-  "version": "0.6.1",
+  "version": "0.6.2",
   "protocol": 2
 }
 ```
