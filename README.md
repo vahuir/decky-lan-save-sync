@@ -1,7 +1,5 @@
 # Local Saves Sync
 
-[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/danielcamilo)
-
 Sync the save files of **non-Steam games** between a SteamOS/Linux handheld and
 a Windows PC, over your local network.
 
@@ -185,8 +183,6 @@ file. Keep the keys alphabetical — `tests/test_gamedb.py` enforces the format.
 This plugin is free and open source, and it will stay that way. If it saved your
 run because you left the save on the other device, you can buy me a coffee — it is
 genuinely appreciated and it keeps the updates coming ☕
-
-[![Buy me a coffee at ko-fi.com](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/danielcamilo)
 
 Starring the repo, reporting a bug or adding a game to the save database helps just
 as much — and costs nothing.
