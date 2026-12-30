@@ -17,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 for folder in ("storage", "py_modules", "tests"):
     sys.path.insert(0, str(ROOT / folder))
 
+from savesync.state import Store  # noqa: E402
+from savesync.discovery import DiscoveredPeer  # noqa: E402
 from savesync.protocol import EP_INFO  # noqa: E402
 from savesync_storage import app as storage_app  # noqa: E402
 from savesync_storage import cli  # noqa: E402
@@ -50,6 +52,9 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             self.addAsyncCleanup(device.stop)
             code = self.hub.pairing.start().code
             await device.client.pair("127.0.0.1", self.hub.server.port, code)
+            self.assertEqual(
+                device.store.peers[self.hub.store.device_id]["kind"], "storage"
+            )
             self.hub.store.touch_peer(device.store.device_id, "127.0.0.1", device.port)
 
     async def sync(self, device, game=ANA, **options):
@@ -252,6 +257,20 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             options, [{"game": "shortcut-dead-cells", "app_name": "Dead Cells", "devices": ["hub"]}]
         )
+
+
+class KindTests(unittest.TestCase):
+    def test_a_paired_device_is_kept_as_it_describes_itself(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "state.json", "windows")
+            store.add_peer("hub", "Mac receiver", "token", "mac")
+            seen = DiscoveredPeer("hub", "Mac storage", "mac", "10.0.0.2", 1, kind="storage")
+            store.meet_peer(seen)
+            peer = Store(Path(folder) / "state.json", "windows").peers["hub"]
+            self.assertEqual((peer["name"], peer["kind"]), ("Mac storage", "storage"))
+            self.assertEqual(peer["token"], "token")
+            store.meet_peer(DiscoveredPeer("stranger", "X", "mac", "10.0.0.3", 1))
+            self.assertEqual(set(store.peers), {"hub"})
 
 
 class FolderTests(unittest.TestCase):

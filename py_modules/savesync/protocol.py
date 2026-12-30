@@ -39,6 +39,7 @@ def info_payload(store, game_count: int = 0) -> dict:
         "device_id": store.device_id,
         "device_name": store.device_name,
         "platform": store.platform,
+        "kind": store.kind,
         "version": VERSION,
         "protocol": PROTOCOL_VERSION,
         "game_count": game_count,

@@ -9,7 +9,7 @@ interface Props {
   closeModal?: () => void;
 }
 
-/** Shows the code the Windows companion has to enter. */
+/** Shows the code the other device has to enter. */
 export function PairingModal({ code, seconds, port, closeModal }: Props) {
   const [remaining, setRemaining] = useState(seconds);
   const [address, setAddress] = useState("");
@@ -47,10 +47,10 @@ export function PairingModal({ code, seconds, port, closeModal }: Props) {
     >
       <div style={{ textAlign: "center", padding: "8px 0" }}>
         <div style={{ fontSize: "1.1em", fontWeight: "bold", marginBottom: "6px" }}>
-          Pair a Windows PC
+          Pair another device
         </div>
         <div style={{ opacity: 0.75, marginBottom: "18px" }}>
-          Open LAN Save Sync on your PC, choose this device, and enter this code.
+          Open LAN Save Sync on the other device, choose this one, and enter this code.
         </div>
         <div
           style={{

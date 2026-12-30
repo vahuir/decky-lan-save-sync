@@ -137,6 +137,8 @@ class SaveSyncApp:
                 api_port=self.server.port,
                 version=VERSION,
                 on_change=self._peers_changed,
+                kind=self.store.kind,
+                on_seen=self.store.meet_peer,
                 logger=LOG.info,
             )
             await self.discovery.start()

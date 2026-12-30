@@ -199,6 +199,7 @@ class SyncServer:
             platform_name=platform_name,
             address=request.remote or "",
             port=int(body.get("port") or DEFAULT_PORT),
+            kind=str(body.get("kind") or "").strip(),
         )
         self._log(f"paired with {device_name!r} ({device_id[:8]})")
         if self._on_peer_paired:
@@ -211,6 +212,7 @@ class SyncServer:
                 "device_id": self.store.device_id,
                 "device_name": self.store.device_name,
                 "platform": self.store.platform,
+                "kind": self.store.kind,
                 "version": VERSION,
                 "protocol": PROTOCOL_VERSION,
             }

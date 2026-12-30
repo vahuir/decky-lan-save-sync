@@ -32,7 +32,7 @@ from savesync.pairing import PairingManager  # noqa: E402
 from savesync.protocol import PeerUnavailable, ProtocolError  # noqa: E402
 from savesync.provider import ORIGIN_STEAM, GameProvider  # noqa: E402
 from savesync.server import SyncServer  # noqa: E402
-from savesync.state import DEFAULT_PORT, Store  # noqa: E402
+from savesync.state import DEFAULT_PORT, KIND_HANDHELD, Store  # noqa: E402
 from savesync.syncengine import SyncEngine  # noqa: E402
 from savesync.identity import account_id  # noqa: E402
 from savesync.version import VERSION  # noqa: E402
@@ -103,7 +103,7 @@ class Plugin:
         await asyncio.to_thread(_adopt_old_data, self.settings_dir, self.runtime_dir)
         self.blocked = ""
 
-        self.store = Store(self.settings_dir / "state.json", platform_name="linux")
+        self.store = Store(self.settings_dir / "state.json", platform_name="linux", kind=KIND_HANDHELD)
         self.db = GameDB.load(PLUGIN_DIR / "data" / "gamedb.json")
         decky.logger.info("loaded %d game(s) from the save database", len(self.db))
 
@@ -176,6 +176,8 @@ class Plugin:
             api_port=self.server.port,
             version=VERSION,
             on_change=self._on_peers_changed,
+            kind=self.store.kind,
+            on_seen=self.store.meet_peer,
             logger=decky.logger.info,
         )
         await self.discovery.start()

@@ -47,6 +47,13 @@ def default_device_name() -> str:
     return hostname or "Unknown device"
 
 
+#: What a device is, for the others to show. The platform does not tell: the
+#: storage runs on all of them.
+KIND_COMPUTER = "computer"
+KIND_HANDHELD = "handheld"
+KIND_STORAGE = "storage"
+
+
 class SaveBusy(Exception):
     """Another transfer is using this save."""
 
@@ -54,9 +61,10 @@ class SaveBusy(Exception):
 class Store:
     """Thread-safe JSON-backed state."""
 
-    def __init__(self, path: Path, platform_name: str):
+    def __init__(self, path: Path, platform_name: str, kind: str = KIND_COMPUTER):
         self.path = Path(path)
         self.platform = platform_name
+        self.kind = kind
         self._lock = threading.RLock()
         self._data: Dict[str, Any] = {}
         #: Games open on this device right now. Not saved.
@@ -169,6 +177,7 @@ class Store:
         platform_name: str = "",
         address: str = "",
         port: int = DEFAULT_PORT,
+        kind: str = "",
     ) -> Dict[str, Any]:
         with self._lock:
             peer = {
@@ -176,6 +185,7 @@ class Store:
                 "name": name,
                 "token": token,
                 "platform": platform_name,
+                "kind": kind,
                 "address": address,
                 "port": port,
                 "paired_at": time.time(),
@@ -184,6 +194,17 @@ class Store:
             self._data["peers"][device_id] = peer
             self.save()
             return dict(peer)
+
+    def meet_peer(self, seen) -> None:
+        """Keep what a paired device calls itself up to date with its announcements."""
+        with self._lock:
+            peer = self._data["peers"].get(seen.device_id)
+            if not peer:
+                return
+            now = {"name": seen.device_name, "platform": seen.platform, "kind": seen.kind}
+            if any(value and peer.get(field) != value for field, value in now.items()):
+                peer.update({field: value for field, value in now.items() if value})
+                self.save()
 
     def touch_peer(self, device_id: str, address: str = "", port: int = 0) -> None:
         with self._lock:

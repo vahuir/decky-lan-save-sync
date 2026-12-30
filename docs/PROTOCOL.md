@@ -17,6 +17,7 @@ Wi-Fi drivers and routers drop multicast).
   "device_id": "…",
   "device_name": "Steam Deck",
   "platform": "linux",
+  "kind": "handheld",
   "port": 42137,
   "version": "0.6.1",
   "protocol": 2
@@ -26,6 +27,10 @@ Wi-Fi drivers and routers drop multicast).
 `type` is `announce`, `query` (asks everyone to announce immediately; receivers
 also reply directly to the sender) or `goodbye` (sent on shutdown). Peers are
 forgotten after 20 seconds without a sighting.
+
+`kind` is `handheld`, `computer` or `storage`, and only decides the icon. `/info` and
+`/pair` carry it too. Versions up to 0.6.0 do not send it. Paired devices take over the
+name, platform and kind of each other's announcements.
 
 Announcements contain no secrets — being discovered grants nothing. Everything
 that touches saves requires a token from pairing.

@@ -21,7 +21,7 @@ from savesync.pairing import PairingManager
 from savesync.paths import platform_name
 from savesync.protocol import PeerUnavailable
 from savesync.server import SyncServer
-from savesync.state import SaveBusy, Store
+from savesync.state import KIND_STORAGE, SaveBusy, Store
 from savesync.syncengine import SyncEngine
 from savesync.util import slugify
 from savesync.version import VERSION
@@ -45,7 +45,7 @@ class StorageApp:
         self.data.mkdir(parents=True, exist_ok=True)
         state = self.data / "state.json"
         first_run = not state.exists()
-        self.store = Store(state, platform_name=platform_name())
+        self.store = Store(state, platform_name=platform_name(), kind=KIND_STORAGE)
         if first_run:
             self.store.device_name = f"{self.store.device_name} storage"
             self.store.update_settings({"backup_keep": BACKUPS_KEPT, "port": STORAGE_PORT})
@@ -85,6 +85,8 @@ class StorageApp:
                 api_port=port,
                 version=VERSION,
                 on_change=self.auto.peers_changed,
+                kind=self.store.kind,
+                on_seen=self.store.meet_peer,
                 logger=LOG.info,
             )
             await self.discovery.start()

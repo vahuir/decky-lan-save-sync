@@ -72,6 +72,16 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(len(self.service.peers()), 1)
         self.assertEqual(self.changes, 1, "only the first sighting should notify")
 
+    def test_says_what_it_is_and_reports_a_change(self):
+        seen = []
+        self.service._on_seen = seen.append
+        self.service._handle_packet(packet(), ("192.168.1.50", 42138))
+        for _ in range(2):
+            self.service._handle_packet(packet(kind="storage"), ("192.168.1.50", 42138))
+        self.assertEqual([peer.kind for peer in seen], ["", "storage"])
+        self.service.kind = "handheld"
+        self.assertEqual(json.loads(self.service._payload("announce"))["kind"], "handheld")
+
     def test_address_change_notifies(self):
         self.service._handle_packet(packet(), ("192.168.1.50", 42138))
         self.service._handle_packet(packet(), ("192.168.1.77", 42138))

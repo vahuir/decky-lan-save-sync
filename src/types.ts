@@ -74,6 +74,8 @@ export interface Peer {
   device_id: string;
   name: string;
   platform: string;
+  /** "handheld", "computer" or "storage"; versions up to 0.6.0 do not say. */
+  kind?: string;
   address: string;
   port: number;
   paired_at: number;
@@ -84,6 +86,8 @@ export interface DiscoveredPeer {
   device_id: string;
   device_name: string;
   platform: string;
+  /** "handheld", "computer" or "storage"; versions up to 0.6.0 do not say. */
+  kind?: string;
   address: string;
   port: number;
   version: string;

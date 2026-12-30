@@ -25,6 +25,8 @@
   header .spacer { flex: 1; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
   .dot.off { background: var(--muted); }
+  .device { width: 22px; height: 22px; flex: none; fill: currentColor; fill-rule: evenodd; }
+  .device.off { opacity: .45; }
   main { max-width: 900px; margin: 0 auto; padding: 24px; }
   section { margin-bottom: 28px; }
   h2 {
@@ -275,6 +277,31 @@ function renderHeader() {
   $("hdr-meta").textContent = `v${s.version} · port ${s.port} · ${s.database_size} games known`;
 }
 
+// The same icons as DeviceIcon.tsx on the handheld. All but the handheld are from
+// Font Awesome Free, CC BY 4.0, https://fontawesome.com/license/free
+const DEVICE_ICONS = {
+  windows: ["0 0 448 512", "M0 93.7l183.6-25.3v177.4H0V93.7zm0 324.6l183.6 25.3V268.4H0v149.9zm203.8 28L448 480V268.4H203.8v177.9zm0-380.6v180.1H448V32L203.8 65.7z"],
+  mac: ["0 0 384 512", "M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z"],
+  storage: ["0 0 512 512", "M0 96C0 60.7 28.7 32 64 32l384 0c35.3 0 64 28.7 64 64l0 184.4c-17-15.2-39.4-24.4-64-24.4L64 256c-24.6 0-47 9.2-64 24.4L0 96zM64 288l384 0c35.3 0 64 28.7 64 64l0 64c0 35.3-28.7 64-64 64L64 480c-35.3 0-64-28.7-64-64l0-64c0-35.3 28.7-64 64-64zM320 416a32 32 0 1 0 0-64 32 32 0 1 0 0 64zm128-32a32 32 0 1 0 -64 0 32 32 0 1 0 64 0z"],
+  computer: ["0 0 576 512", "M528 0H48C21.5 0 0 21.5 0 48v320c0 26.5 21.5 48 48 48h192l-16 48h-72c-13.3 0-24 10.7-24 24s10.7 24 24 24h272c13.3 0 24-10.7 24-24s-10.7-24-24-24h-72l-16-48h192c26.5 0 48-21.5 48-48V48c0-26.5-21.5-48-48-48zm-16 352H64V64h448v288z"],
+  handheld: ["0 0 512 512", "M88 88H424a88 88 0 0 1 88 88V336a88 88 0 0 1-88 88H88a88 88 0 0 1-88-88V176a88 88 0 0 1 88-88ZM124 140V372H388V140ZM62 164a34 34 0 1 0 0 68a34 34 0 1 0 0-68ZM450 164a34 34 0 1 0 0 68a34 34 0 1 0 0-68ZM34 284H90V340H34ZM422 284H478V340H422Z"],
+};
+
+function deviceType(d) {
+  if (d.kind === "storage") return ["storage", "Storage"];
+  // Older versions do not say what they are, but only the plugin runs on Linux.
+  if (d.kind === "handheld" || (!d.kind && d.platform === "linux")) return ["handheld", "Handheld"];
+  return { windows: ["windows", "Windows"], mac: ["mac", "Mac"] }[d.platform]
+    || ["computer", d.platform || "Computer"];
+}
+
+function deviceIcon(d, online = true) {
+  const [type, label] = deviceType(d);
+  const [box, path] = DEVICE_ICONS[type];
+  return `<svg class="device${online ? "" : " off"}" viewBox="${box}" role="img"
+    aria-label="${escapeHtml(label)}"><title>${escapeHtml(label)}</title><path d="${path}"/></svg>`;
+}
+
 function renderPeers() {
   const s = STATE.status;
   const box = $("peers");
@@ -288,6 +315,7 @@ function renderPeers() {
     const online = Boolean(live);
     return `<div class="row">
       <span class="dot ${online ? "" : "off"}"></span>
+      ${deviceIcon(peer, online)}
       <div class="grow">
         <div class="title">${escapeHtml(peer.name)}</div>
         <div class="sub">${online
@@ -305,9 +333,10 @@ function renderDiscovered() {
   $("sec-discovered").style.display = list.length ? "" : "none";
   $("discovered").innerHTML = list.map((d) => `
     <div class="row">
+      ${deviceIcon(d)}
       <div class="grow">
         <div class="title">${escapeHtml(d.device_name)}</div>
-        <div class="sub">${escapeHtml(d.address)}:${d.port} · ${escapeHtml(d.platform)}</div>
+        <div class="sub">${escapeHtml(d.address)}:${d.port} · ${escapeHtml(deviceType(d)[1])}</div>
       </div>
       <button class="primary" data-pair="${d.device_id}">Pair</button>
     </div>`).join("");

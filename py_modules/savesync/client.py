@@ -101,6 +101,7 @@ class SyncClient:
             "device_id": self.store.device_id,
             "device_name": self.store.device_name,
             "platform": self.store.platform,
+            "kind": self.store.kind,
             "port": int(self.store.get_setting("port")),
             "version": VERSION,
         }
@@ -119,6 +120,7 @@ class SyncClient:
             platform_name=payload.get("platform", ""),
             address=address,
             port=port,
+            kind=str(payload.get("kind") or ""),
         )
         self._log(f"paired with {peer['name']} at {address}:{port}")
         return peer

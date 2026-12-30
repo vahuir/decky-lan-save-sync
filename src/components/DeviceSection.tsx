@@ -8,20 +8,16 @@ import {
   TextField,
 } from "@decky/ui";
 import { useState } from "react";
-import { FaDesktop, FaLaptop } from "react-icons/fa";
 import { pairWith, refreshPeers, startPairing, unpair } from "../api";
 import { relativeTime } from "../format";
 import type { DiscoveredPeer, Peer, Status } from "../types";
+import { DeviceIcon, deviceType } from "./DeviceIcon";
 import { PairingModal } from "./PairingModal";
 
 interface Props {
   status: Status;
   onChanged: () => void;
   toast: (title: string, body: string) => void;
-}
-
-function platformIcon(platform: string) {
-  return platform === "windows" ? <FaDesktop /> : <FaLaptop />;
 }
 
 /** Enter the code shown on the *other* device. */
@@ -113,8 +109,8 @@ export function DeviceSection({
         {paired.length === 0 && (
           <PanelSectionRow>
             <div style={{ fontSize: "0.8em", opacity: 0.7 }}>
-              No paired devices yet. Install the Windows companion on your PC, put both
-              on the same network, then pair them below.
+              No paired devices yet. Install LAN Save Sync on your PC or Mac, or run the
+              storage, on this same network. Then pair them below.
             </div>
           </PanelSectionRow>
         )}
@@ -126,7 +122,7 @@ export function DeviceSection({
             <PanelSectionRow key={peer.device_id}>
               <Field
                 label={peer.name}
-                icon={platformIcon(peer.platform)}
+                icon={<DeviceIcon platform={peer.platform} kind={peer.kind} />}
                 description={
                   online
                     ? `Online · ${live?.address}`
@@ -157,8 +153,8 @@ export function DeviceSection({
           <PanelSectionRow key={device.device_id}>
             <ButtonItem
               layout="below"
-              icon={platformIcon(device.platform)}
-              description={`${device.address}:${device.port} · ${device.platform}`}
+              icon={<DeviceIcon platform={device.platform} kind={device.kind} />}
+              description={`${device.address}:${device.port} · ${deviceType(device.platform, device.kind)}`}
               onClick={() =>
                 showModal(
                   <EnterCodeModal

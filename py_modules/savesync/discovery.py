@@ -96,6 +96,8 @@ class DiscoveredPeer:
     version: str = ""
     protocol: int = 1
     last_seen: float = 0.0
+    #: Empty for versions that do not say.
+    kind: str = ""
 
     @property
     def is_stale(self) -> bool:
@@ -138,14 +140,19 @@ class DiscoveryService:
         protocol: int = PROTOCOL_VERSION,
         on_change: Optional[Callable[[], None]] = None,
         logger: Optional[Callable[[str], None]] = None,
+        kind: str = "",
+        on_seen: Optional[Callable[[DiscoveredPeer], None]] = None,
     ):
         self.device_id = device_id
         self.device_name = device_name
         self.platform = platform
+        self.kind = kind
         self.api_port = api_port
         self.version = version
         self.protocol = protocol
         self._on_change = on_change
+        #: Called with a peer that is new or describes itself differently.
+        self._on_seen = on_seen
         self._logger = logger
         self._peers: Dict[str, DiscoveredPeer] = {}
         self._transport: Optional[asyncio.DatagramTransport] = None
@@ -236,6 +243,7 @@ class DiscoveryService:
                 "device_id": self.device_id,
                 "device_name": self.device_name,
                 "platform": self.platform,
+                "kind": self.kind,
                 "port": self.api_port,
                 "version": self.version,
                 "protocol": self.protocol,
@@ -291,6 +299,7 @@ class DiscoveryService:
             version=str(message.get("version") or ""),
             protocol=int(message.get("protocol") or 1),
             last_seen=time.time(),
+            kind=str(message.get("kind") or ""),
         )
 
         previous = self._peers.get(device_id)
@@ -300,7 +309,12 @@ class DiscoveryService:
             or previous.address != peer.address
             or previous.port != peer.port
             or previous.device_name != peer.device_name
+            or previous.platform != peer.platform
+            or previous.kind != peer.kind
         )
+        if changed and self._on_seen:
+            with contextlib.suppress(Exception):
+                self._on_seen(peer)
 
         # Someone asked who is out there: answer directly so they see us at once.
         if kind == MSG_QUERY and self._transport:
