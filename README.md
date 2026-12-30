@@ -20,11 +20,10 @@ you from the couch to the desk. If two devices changed the same save, you choose
 | Steam Deck / Linux handheld | A [Decky Loader](https://decky.xyz) plugin | `decky-lan-save-sync.zip` |
 | Windows PC | An app in the system tray | `LANSaveSync.exe` |
 | Mac with Apple silicon, macOS 11 or later | An app in the menu bar | `LANSaveSync-mac-arm64.zip` |
-| A computer that is always on (optional) | The [receiver](#a-receiver-that-is-always-on) | `lan-save-sync-receiver…` |
+| A computer that is always on (optional) | The [storage](#storage-that-is-always-on) | `LANSaveSync-storage…` |
 
 Everything is in the [latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest),
-with checksums in `SHA256SUMS.txt`. The files of version 0.6.0 still have
-the old names: `decky-local-saves-sync.zip`, `SaveSync…` and `savesync-receiver…`.
+with checksums in `SHA256SUMS.txt`.
 
 You need at least two devices, on the same network. Version 0.6 does not sync with earlier
 ones, so update all of them together.
@@ -43,7 +42,7 @@ To have it always running, turn on *Start with Windows* in its settings.
 
 ### Mac
 
-Unzip `LANSaveSync-mac-arm64.zip`, move `LAN Save Sync.app` to *Applications* and open it.
+Unzip `LANSaveSync-mac-arm64.zip`, move `LANSaveSync.app` to *Applications* and open it.
 
 - The app is not signed by a registered developer, so macOS refuses to open it at first. Allow
   it in *System Settings → Privacy & Security*.
@@ -59,7 +58,7 @@ To have it always running, turn on *Start when you sign in* in its settings.
 2. On the other, pick the first one from the list and enter the 6-digit code. It is valid for
    3 minutes.
 
-With more than two devices, pair each one with the others, or all of them with a receiver.
+With more than two devices, pair each one with the others, or all of them with the storage.
 
 ## How syncing works
 
@@ -107,7 +106,7 @@ saves on two devices is a conflict too.
   Steam Cloud, or that Steam has no information about, is left alone: two systems writing the
   same save would be worse. Turn this off with *Include Steam games without Steam Cloud*.
 
-The game has to be on each device you want its save on, except on a receiver.
+The game has to be on each device you want its save on, except on the storage.
 
 If one device has a game from Steam and another has it as a shortcut, match them by hand: *Same
 game on another device* in the game's options on the handheld, or *Link…* on the PC or Mac. Doing it
@@ -162,20 +161,20 @@ They usually share the save folder of a game. The save in it counts as belonging
 **played there last**, and is left alone while somebody else is signed in. If another user starts
 playing over it, it is never taken for a newer version of their own save.
 
-## A receiver that is always on
+## Storage that is always on
 
-Two devices can only sync while both are on. To avoid that, run the receiver on a computer that
+Two devices can only sync while both are on. To avoid that, run the storage on a computer that
 stays on, with Linux, macOS, Windows or Docker. It needs no games and no Steam. It keeps the
 newest version of every save, plus the last 30, and hands them out as devices connect.
 
-Pair each device with it like with any other: `lan-save-sync-receiver pair` shows the code.
-[How to install and use it](receiver/README.md).
+Pair each device with it like with any other: `LANSaveSync-storage pair` shows the code.
+[How to install and use it](storage/README.md).
 
 ## Safety
 
 - **Backups.** Before a sync writes over a save, the files it can change are archived. The last
   10 are kept per game, and more or fewer on the handheld with *Backups kept per game*. Restore
-  them from the game's options on the handheld, or with the receiver's `restore` command.
+  them from the game's options on the handheld, or with the storage's `restore` command.
   The PC and Mac app keeps them too, but has no button to restore them yet: they are `.tar.gz` files in
   `runtime/backups`, inside its [data folder](#where-the-data-is).
 - **Deletions are mirrored.** A file deleted on one device is deleted on the others. Turn it off
@@ -193,7 +192,7 @@ Pair each device with it like with any other: `lan-save-sync-receiver pair` show
 | 42137/tcp | the network | Syncing, with a paired device's key |
 | 42138/udp | the network | Finding other devices |
 | 42139/tcp | this computer only | The interface of the PC and Mac app |
-| 42140/tcp | the network | Syncing with the receiver |
+| 42140/tcp | the network | Syncing with the storage |
 
 ## If something does not work
 
@@ -211,7 +210,7 @@ Pair each device with it like with any other: `lan-save-sync-receiver pair` show
 | Handheld | `~/homebrew/settings/LAN Save Sync` and `~/homebrew/data/LAN Save Sync` |
 | Windows | `%LOCALAPPDATA%\LocalSavesSync` |
 | Mac | `~/Library/Application Support/LocalSavesSync` |
-| Receiver | `~/SaveSyncReceiver`, unless you chose another |
+| Storage | `~/LANSaveSync-storage`, unless you chose another |
 
 `state.json` holds the keys of the paired devices, so do not share it.
 
@@ -227,7 +226,9 @@ takes over its paired devices, history and backups.
 **On Windows and Mac**, quit `SaveSync` from its icon, open the new program and delete the old one.
 Paired devices and history are kept, and if it started on its own, the new one will too.
 
-**For the receiver**, stop it, replace the program, and put the new name wherever you start it from.
+**The receiver** is now called *storage*. Stop it, replace `savesync-receiver` with
+`LANSaveSync-storage`, and put the new name wherever you start it from. It keeps using its
+`SaveSyncReceiver` folder if you have one.
 
 ## Development
 
@@ -237,7 +238,7 @@ src/                     its interface (TypeScript and React)
 py_modules/savesync/     the shared core, used unchanged by every device
 data/gamedb.json         the save database
 windows/                 the app for Windows and Mac
-receiver/                the receiver
+storage/                 the storage
 scripts/                 packaging
 tests/                   tests
 docs/PROTOCOL.md         how devices talk to each other
@@ -271,7 +272,7 @@ The programs for Windows (run it on Windows; they end up in `dist/`):
 ```bash
 python -m pip install -r windows/requirements-build.txt
 pyinstaller windows/SaveSync.spec --noconfirm
-pyinstaller receiver/Receiver.spec --noconfirm
+pyinstaller storage/Storage.spec --noconfirm
 ```
 
 The programs for Mac, for the kind of processor of the Mac that builds them (in `out/`):

@@ -1,4 +1,4 @@
-"""The receiver: takes any save, keeps it, and brings the other devices up to date."""
+"""The storage: takes any save, keeps it, and brings the other devices up to date."""
 
 from __future__ import annotations
 
@@ -26,12 +26,12 @@ from savesync.syncengine import SyncEngine
 from savesync.util import slugify
 from savesync.version import VERSION
 
-from .provider import ReceiverProvider
+from .provider import StorageProvider
 
-LOG = logging.getLogger("receiver")
+LOG = logging.getLogger("storage")
 
 #: Not the other apps' port, so it can share a computer with one of them.
-RECEIVER_PORT = 42140
+STORAGE_PORT = 42140
 BACKUPS_KEPT = 30
 #: Lets the device that sent a save finish with the others by itself.
 PASS_ON_DELAY = 10.0
@@ -39,7 +39,7 @@ PASS_ON_TRIES = 3
 CONTROL_FILE = "control.json"
 
 
-class ReceiverApp:
+class StorageApp:
     def __init__(self, data: Path, name: str = "", port: int = 0):
         self.data = Path(data)
         self.data.mkdir(parents=True, exist_ok=True)
@@ -47,14 +47,14 @@ class ReceiverApp:
         first_run = not state.exists()
         self.store = Store(state, platform_name=platform_name())
         if first_run:
-            self.store.device_name = f"{self.store.device_name} receiver"
-            self.store.update_settings({"backup_keep": BACKUPS_KEPT, "port": RECEIVER_PORT})
+            self.store.device_name = f"{self.store.device_name} storage"
+            self.store.update_settings({"backup_keep": BACKUPS_KEPT, "port": STORAGE_PORT})
         if name:
             self.store.device_name = name
         if port:
             self.store.set_setting("port", port)
 
-        self.provider = ReceiverProvider(self.store, self.data / "saves")
+        self.provider = StorageProvider(self.store, self.data / "saves")
         self.pairing = PairingManager()
         self.server = SyncServer(
             self.store, self.provider, self.pairing, self.data, logger=LOG.info,
@@ -75,7 +75,7 @@ class ReceiverApp:
     # -- lifecycle ---------------------------------------------------------
 
     async def start(self, discover: bool = True) -> None:
-        wanted = int(self.store.get_setting("port", RECEIVER_PORT))
+        wanted = int(self.store.get_setting("port", STORAGE_PORT))
         port = await self.server.start(wanted)
         if discover:
             self.discovery = DiscoveryService(
@@ -89,7 +89,7 @@ class ReceiverApp:
             )
             await self.discovery.start()
         await self._start_control()
-        LOG.info("receiver %s ready on port %d, saves in %s", VERSION, port, self.provider.saves)
+        LOG.info("storage %s ready on port %d, saves in %s", VERSION, port, self.provider.saves)
 
     async def stop(self) -> None:
         await self.auto.stop()

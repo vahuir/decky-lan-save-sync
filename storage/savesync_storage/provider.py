@@ -1,4 +1,4 @@
-"""The receiver's list of games: whatever its folder holds.
+"""The storage's list of games: whatever its folder holds.
 
 ``saves/<Steam account>/<game>/`` has the files exactly as the devices do. Any
 valid key is accepted, so a game shows up here the first time it is sent.
@@ -16,7 +16,7 @@ from savesync.manifest import Manifest, build_manifest
 from savesync.provider import GameEntry
 
 
-class ReceiverProvider:
+class StorageProvider:
     def __init__(self, store, saves: Path):
         self.store = store
         self.saves = Path(saves)
@@ -33,7 +33,7 @@ class ReceiverProvider:
             user_id=user,
             user_name=known.get("user_name", ""),
             save_path=str(folder),
-            save_source="receiver",
+            save_source="storage",
             confidence=1.0,
             exists=any(files for _, _, files in os.walk(folder)),
         )

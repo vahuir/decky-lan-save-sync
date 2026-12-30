@@ -336,7 +336,7 @@ class Store:
             self.save()
 
     def set_names(self, game_key: str, name: str, user_name: str) -> None:
-        """What a receiver calls a game, as told by the devices that have it."""
+        """What the storage calls a game, as told by the devices that have it."""
         with self._lock:
             game = self.game(game_key)
             names = {k: v for k, v in (("name", name), ("user_name", user_name)) if v}

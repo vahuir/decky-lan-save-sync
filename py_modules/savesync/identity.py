@@ -1,7 +1,7 @@
 """What makes a save the same one on every device: a Steam user and a game.
 
 A key reads ``<account>.steam-<app id>`` or ``<account>.shortcut-<name>``. It
-travels in URLs and names folders on a receiver, so it only ever holds digits,
+travels in URLs and names folders on the storage, so it only ever holds digits,
 lowercase ASCII letters, dashes and one dot.
 """
 

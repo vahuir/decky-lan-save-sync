@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for the LAN Save Sync companion.
 
-Builds a single self-contained LANSaveSync.exe, or LAN Save Sync.app on a Mac. The shared ``savesync`` package is
+Builds a single self-contained LANSaveSync.exe, or LANSaveSync.app on a Mac. The shared ``savesync`` package is
 pulled straight out of ``py_modules`` so the executable and the Decky plugin are
 built from the identical source.
 
@@ -80,7 +80,7 @@ if sys.platform == "darwin":
     exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="LANSaveSync", console=False, upx=False)
     app = BUNDLE(
         COLLECT(exe, a.binaries, a.datas, name="LANSaveSync", upx=False),
-        name="LAN Save Sync.app",
+        name="LANSaveSync.app",
         icon=str(icon),
         bundle_identifier=LABEL,
         version=VERSION,

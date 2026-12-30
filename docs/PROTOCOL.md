@@ -18,7 +18,7 @@ Wi-Fi drivers and routers drop multicast).
   "device_name": "Steam Deck",
   "platform": "linux",
   "port": 42137,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "protocol": 2
 }
 ```
@@ -65,9 +65,9 @@ name alone.
 An upload can carry `X-SaveSync-Names`, JSON with the readable names of the `game` and the
 `user`, for a peer that has no Steam to ask.
 
-## The receiver
+## The storage
 
-A receiver speaks this same protocol, on TCP 42140. It answers the manifest of any valid key
+The storage speaks this same protocol, on TCP 42140. It answers the manifest of any valid key
 it does not know with an empty one rather than `404`, so that devices upload the game. It
 refuses any other key: keys become folder names there. About ten seconds after a save
 arrives, it starts a sync of that game with every device that is on.

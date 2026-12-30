@@ -7,9 +7,9 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[2]
 if (_ROOT / "py_modules").is_dir():
     sys.path.insert(0, str(_ROOT / "py_modules"))
-    sys.path.insert(0, str(_ROOT / "receiver"))
+    sys.path.insert(0, str(_ROOT / "storage"))
 
-from savesync_receiver.cli import main  # noqa: E402
+from savesync_storage.cli import main  # noqa: E402
 
 if __name__ == "__main__":
     sys.exit(main())

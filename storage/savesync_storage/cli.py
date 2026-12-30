@@ -1,4 +1,4 @@
-"""Commands of the receiver.
+"""Commands of the storage.
 
     run                       start it (the default)
     pair                      show a code to pair a device
@@ -8,7 +8,7 @@
     restore GAME VERSION      bring one back, on every device
     forget DEVICE             unpair a device
 
-Everything but ``run`` talks to a receiver already running with the same folder.
+Everything but ``run`` talks to the storage already running with the same folder.
 """
 
 from __future__ import annotations
@@ -29,11 +29,19 @@ from typing import Any, Dict, Optional
 from savesync.util import human_size
 from savesync.version import VERSION
 
-from .app import CONTROL_FILE, ReceiverApp
+from .app import CONTROL_FILE, StorageApp
+
+# From when it was called receiver, up to 0.6.0.
+OLD_VARIABLE = "SAVESYNC_RECEIVER_DATA"
+OLD_FOLDER = "SaveSyncReceiver"
 
 
 def default_data() -> Path:
-    return Path(os.environ.get("SAVESYNC_RECEIVER_DATA") or Path.home() / "SaveSyncReceiver")
+    chosen = os.environ.get("SAVESYNC_STORAGE_DATA") or os.environ.get(OLD_VARIABLE)
+    if chosen:
+        return Path(chosen)
+    folder, old = Path.home() / "LANSaveSync-storage", Path.home() / OLD_FOLDER
+    return old if old.is_dir() and not folder.exists() else folder
 
 
 class CommandError(Exception):
@@ -41,7 +49,7 @@ class CommandError(Exception):
 
 
 def ask(data: Path, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Send a command to the receiver that is running with this folder."""
+    """Send a command to the storage that is running with this folder."""
     try:
         control = json.loads((data / CONTROL_FILE).read_text())
         request = urllib.request.Request(
@@ -56,7 +64,7 @@ def ask(data: Path, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[st
     except urllib.error.HTTPError as exc:
         raise CommandError(json.load(exc).get("error", str(exc))) from exc
     except (OSError, ValueError, KeyError) as exc:
-        raise CommandError(f"no receiver is running with the folder {data}") from exc
+        raise CommandError(f"the storage is not running with the folder {data}") from exc
 
 
 def when(epoch: float) -> str:
@@ -64,7 +72,7 @@ def when(epoch: float) -> str:
 
 
 async def serve(args) -> None:
-    app = ReceiverApp(args.data, args.name, args.port)
+    app = StorageApp(args.data, args.name, args.port)
     stop = asyncio.Event()
     for name in ("SIGINT", "SIGTERM"):
         try:
@@ -84,7 +92,7 @@ def run(args) -> None:
     except CommandError:
         pass
     else:
-        raise CommandError(f"a receiver is already running with the folder {args.data}")
+        raise CommandError(f"the storage is already running with the folder {args.data}")
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%Y-%m-%d %H:%M:%S"
     )
@@ -143,13 +151,13 @@ def forget(args) -> None:
 
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="lan-save-sync-receiver",
+        prog="LANSaveSync-storage",
         description="Keeps the newest save of every game for your other devices.",
     )
     parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument(
         "--data", type=Path, default=default_data(),
-        help="folder for the saves (default: %(default)s, or SAVESYNC_RECEIVER_DATA)",
+        help="folder for the saves (default: %(default)s, or SAVESYNC_STORAGE_DATA)",
     )
     parser.set_defaults(action=run, name="", port=0)
     commands = parser.add_subparsers(metavar="COMMAND")
@@ -159,7 +167,7 @@ def parse_args(argv=None) -> argparse.Namespace:
         sub.set_defaults(action=action)
         return sub
 
-    sub = command(run, "start the receiver (the default)")
+    sub = command(run, "start the storage (the default)")
     sub.add_argument("--name", default="", help="name shown on the other devices")
     sub.add_argument("--port", type=int, default=0, help="TCP port for syncing")
     command(pair, "show a code to pair a device")

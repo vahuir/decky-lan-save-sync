@@ -4,7 +4,7 @@
     LANSaveSync.exe --no-browser    start without opening a browser window
     LANSaveSync.exe --console       run headless, logging to the terminal
 
-On a Mac the program is LAN Save Sync.app/Contents/MacOS/LANSaveSync.
+On a Mac the program is LANSaveSync.app/Contents/MacOS/LANSaveSync.
 """
 
 from __future__ import annotations

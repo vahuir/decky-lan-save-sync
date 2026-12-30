@@ -405,7 +405,7 @@ class GameProvider:
         return None
 
     def learn_names(self, game_key: str, game: str, user: str) -> None:
-        """Names a peer sent with a save. Only a receiver needs them."""
+        """Names a peer sent with a save. Only the storage needs them."""
 
     # -- online lookup -----------------------------------------------------
 

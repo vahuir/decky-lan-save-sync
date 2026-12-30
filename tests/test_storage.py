@@ -1,4 +1,4 @@
-"""The receiver, with devices that need not ever be on at the same time."""
+"""The storage, with devices that need not ever be on at the same time."""
 
 import asyncio
 import contextlib
@@ -14,27 +14,27 @@ import aiohttp
 from yarl import URL
 
 ROOT = Path(__file__).resolve().parents[1]
-for folder in ("receiver", "py_modules", "tests"):
+for folder in ("storage", "py_modules", "tests"):
     sys.path.insert(0, str(ROOT / folder))
 
 from savesync.protocol import EP_INFO  # noqa: E402
-from savesync_receiver import app as receiver_app  # noqa: E402
-from savesync_receiver import cli  # noqa: E402
-from savesync_receiver.app import ReceiverApp  # noqa: E402
+from savesync_storage import app as storage_app  # noqa: E402
+from savesync_storage import cli  # noqa: E402
+from savesync_storage.app import StorageApp  # noqa: E402
 from test_integration import Device  # noqa: E402
 
 ANA, LUIS = "111.steam-10", "222.steam-10"
 SHORTCUT = "111.shortcut-dead-cells"
 
 
-class ReceiverTests(unittest.IsolatedAsyncioTestCase):
+class StorageTests(unittest.IsolatedAsyncioTestCase):
     GAMES = {ANA: "Balatro", LUIS: "Balatro", SHORTCUT: "Dead Cells"}
 
     async def asyncSetUp(self):
-        tmp = Path(tempfile.mkdtemp(prefix="lan-save-sync-receiver-"))
+        tmp = Path(tempfile.mkdtemp(prefix="LANSaveSync-storage-"))
         self.addCleanup(shutil.rmtree, tmp, True)
         self.data = tmp / "data"
-        self.hub = ReceiverApp(self.data, name="hub")
+        self.hub = StorageApp(self.data, name="hub")
         self.hub.store.set_setting("port", 0)
         # Without the network discovery, tests say who is around.
         self.around = set()
@@ -53,7 +53,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
             self.hub.store.touch_peer(device.store.device_id, "127.0.0.1", device.port)
 
     async def sync(self, device, game=ANA, **options):
-        """Only the device and the receiver are on."""
+        """Only the device and the storage are on."""
         peer = {**device.store.get_peer(self.hub.store.device_id), "port": self.hub.server.port}
         [result] = await device.engine.sync_everywhere([peer], game, **options)
         return result["action"] if result["ok"] else result["state"]
@@ -65,7 +65,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
         return self.data.joinpath("saves", *game.split("."), "save.dat").read_text()
 
     async def command(self, *argv):
-        """Run a command the way a terminal would, against the live receiver."""
+        """Run a command the way a terminal would, against the live storage."""
         out, err = io.StringIO(), io.StringIO()
 
         def call():
@@ -117,7 +117,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
     async def test_survives_a_restart(self):
         self.write(self.deck, "v1")
         await self.sync(self.deck)
-        again = ReceiverApp(self.data)
+        again = StorageApp(self.data)
         [game] = again.provider.list_games()
         self.assertEqual((game.game_key, game.app_name), (ANA, "Balatro"))
         self.assertEqual(again.store.device_id, self.hub.store.device_id)
@@ -130,7 +130,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
     async def test_what_arrives_goes_to_the_others_that_are_on(self):
         self.around = {self.deck, self.pc}
         self.write(self.deck, "v1")
-        with mock.patch.object(receiver_app, "PASS_ON_DELAY", 0.05):
+        with mock.patch.object(storage_app, "PASS_ON_DELAY", 0.05):
             await self.sync(self.deck)
             await self.pass_on()
         self.assertEqual(self.pc.read_save(ANA, "save.dat"), "v1")
@@ -142,7 +142,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
         self.around = {self.deck, self.pc}
         self.pc.store.running_games = {ANA}
         self.write(self.deck, "v2")
-        with mock.patch.object(receiver_app, "PASS_ON_DELAY", 0.05):
+        with mock.patch.object(storage_app, "PASS_ON_DELAY", 0.05):
             await self.sync(self.deck)
             await self.pass_on()
         self.assertEqual((self.kept(), self.pc.read_save(ANA, "save.dat")), ("v2", "v1"))
@@ -150,7 +150,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_busy_device_is_tried_again(self):
         self.around = {self.deck, self.pc}
         self.write(self.deck, "v1")
-        with mock.patch.object(receiver_app, "PASS_ON_DELAY", 0.4):
+        with mock.patch.object(storage_app, "PASS_ON_DELAY", 0.4):
             with self.pc.store.transferring(ANA, writing=False):
                 await self.sync(self.deck)
                 await asyncio.sleep(0.7)
@@ -228,7 +228,7 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
         await self.hub.stop()
         code, text = await self.command("status")
         self.assertEqual(code, 1)
-        self.assertIn("no receiver is running", text)
+        self.assertIn("the storage is not running", text)
 
     # -- linking ------------------------------------------------------------------
 
@@ -252,6 +252,22 @@ class ReceiverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             options, [{"game": "shortcut-dead-cells", "app_name": "Dead Cells", "devices": ["hub"]}]
         )
+
+
+class FolderTests(unittest.TestCase):
+    def test_finds_the_folder_from_when_it_was_called_receiver(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ"), \
+                mock.patch.object(Path, "home", lambda: Path(tmp)):
+            for name in ("SAVESYNC_STORAGE_DATA", cli.OLD_VARIABLE):
+                cli.os.environ.pop(name, None)
+            new, old = Path(tmp) / "LANSaveSync-storage", Path(tmp) / cli.OLD_FOLDER
+            self.assertEqual(cli.default_data(), new)
+            old.mkdir()
+            self.assertEqual(cli.default_data(), old)
+            new.mkdir()
+            self.assertEqual(cli.default_data(), new)
+            cli.os.environ[cli.OLD_VARIABLE] = str(old)
+            self.assertEqual(cli.default_data(), old)
 
 
 if __name__ == "__main__":

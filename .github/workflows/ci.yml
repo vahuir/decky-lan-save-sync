@@ -33,7 +33,7 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Byte-compile the plugin backend
-        run: python -m compileall -q main.py py_modules windows receiver
+        run: python -m compileall -q main.py py_modules windows storage
 
   frontend:
     name: Frontend

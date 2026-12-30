@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 LAN Save Sync: a Decky Loader plugin (SteamOS/Linux handheld), a tray companion for Windows and
-macOS, and an always-on receiver, that sync
+macOS, and an always-on storage program, that sync
 saves over the LAN for the games Steam Cloud does not cover: **non-Steam shortcuts** and
 **installed Steam games without Steam Cloud**.
 
@@ -30,12 +30,12 @@ scripts/package_plugin.sh
 # Windows and Mac companion from source
 (cd windows && python -m savesync_win --console)
 
-# Receiver (Linux, macOS, Windows), and its zip for Python or Docker
-python receiver/savesync_receiver run
-python scripts/package_receiver.py
-pyinstaller receiver/Receiver.spec --noconfirm
+# Storage (Linux, macOS, Windows), and its zip for Python or Docker
+python storage/savesync_storage run
+python scripts/package_storage.py
+pyinstaller storage/Storage.spec --noconfirm
 
-# Build LAN Save Sync.app and the receiver (Mac only) -> out/*-mac-<arch>.zip
+# Build LANSaveSync.app and the storage (Mac only) -> out/*-mac-<arch>.zip
 PYTHON=.venv/bin/python scripts/package_mac.sh
 
 # Build LANSaveSync.exe (Windows only)
@@ -43,7 +43,7 @@ pip install -r windows/requirements-build.txt
 pyinstaller windows/SaveSync.spec --noconfirm --clean
 ```
 
-CI additionally runs `python -m compileall -q main.py py_modules windows receiver` and tests against
+CI additionally runs `python -m compileall -q main.py py_modules windows storage` and tests against
 Python 3.11 (SteamOS) and 3.12 (the Windows build). Keep the code working on both.
 
 ## Architecture
@@ -105,10 +105,10 @@ the owner changes, `Store.set_player` marks the history as forgotten **on both s
 manifest's `forgotten`): peers still remember the old agreement, and going by it would send
 one user's save over another's.
 
-### The receiver
+### The storage
 
-`receiver/savesync_receiver/` runs the same server, client and engine with its own provider,
-whose games are the folders it holds. `ReceiverProvider.get` accepts any key `split_key`
+`storage/savesync_storage/` runs the same server, client and engine with its own provider,
+whose games are the folders it holds. `StorageProvider.get` accepts any key `split_key`
 accepts and nothing else, because keys come from the network and become paths.
 
 ### When the curated database misses
@@ -195,8 +195,9 @@ breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync
 
 - The project was called Local Saves Sync up to 0.6.0. `main.py` takes over the data Decky kept
   under that name, and waits while the old plugin is still installed, since both would act as one
-  device. The companion's data folder is still `LocalSavesSync`, and the receiver's
-  `SaveSyncReceiver`, to keep existing pairings. `savesync` stays as the internal name.
+  device. The companion's data folder is still `LocalSavesSync`, to keep existing pairings.
+  The storage was called receiver, and `cli.default_data` still finds its old folder. `savesync` stays
+  as the internal name.
 - `data/gamedb.json`: keys are slugified game names, kept **alphabetical**, paths use forward
   slashes and start with a known placeholder. `tests/test_gamedb.py` enforces all of this.
 - Tests are stdlib `unittest` (no pytest dependency) and each inserts `py_modules` on `sys.path`.
