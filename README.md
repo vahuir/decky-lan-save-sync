@@ -119,7 +119,7 @@ does not by itself register as a change.
 
 ## Install
 
-Grab both files from the [latest release](https://github.com/danielcamilo1/decky-local-saves-sync/releases/latest):
+Grab both files from the [latest release](https://github.com/vahuir/decky-local-saves-sync/releases/latest):
 
 **Handheld** — install `decky-local-saves-sync.zip` through Decky Loader
 (*Developer → Install Plugin from ZIP*). Requires [Decky Loader](https://decky.xyz).

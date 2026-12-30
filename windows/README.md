@@ -8,7 +8,7 @@ the two.
 ## Install
 
 Download `SaveSync.exe` from the
-[latest release](https://github.com/danielcamilo1/decky-local-saves-sync/releases/latest)
+[latest release](https://github.com/vahuir/decky-local-saves-sync/releases/latest)
 and run it. There is no installer and nothing is written outside
 `%LOCALAPPDATA%\LocalSavesSync`.
 
