@@ -6,6 +6,7 @@
 <title>Local Saves Sync</title>
 <style>
   :root {
+    color-scheme: dark;
     --bg: #12151b; --panel: #1a1f27; --panel-2: #212836; --line: #2c3442;
     --text: #e6edf3; --muted: #8b97a8; --accent: #4a9ad4; --ok: #4c9e57;
     --warn: #d9a441; --err: #c75450; --radius: 8px;
@@ -81,6 +82,7 @@
   }
   dialog::backdrop { background: rgba(0,0,0,.65); }
   dialog h3 { margin: 0 0 6px; font-size: 16px; }
+  dialog > .sub { word-break: normal; }
   .code {
     font-family: Consolas, monospace; font-size: 42px; letter-spacing: .3em;
     text-align: center; padding: 18px; background: var(--panel-2);
@@ -90,6 +92,10 @@
     font: inherit; background: var(--panel-2); border: 1px solid var(--line);
     border-radius: 6px; padding: 9px 12px; color: var(--text); width: 100%;
   }
+  .files { max-height: 300px; overflow-y: auto; margin-top: 12px; }
+  .files .row { padding: 8px 12px; gap: 10px; }
+  .files input { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
+  .files label { cursor: pointer; }
   .sides { display: flex; gap: 12px; margin: 16px 0; }
   .side { flex: 1; padding: 14px; border-radius: var(--radius);
           background: var(--panel-2); border: 2px solid transparent; }
@@ -317,6 +323,7 @@ function renderGames() {
       </div>
       ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
       <button data-folder="${g.game_key}">Folder…</button>
+      ${g.exists ? `<button data-files="${g.game_key}">Files…</button>` : ""}
       <button data-sync="${g.game_key}" ${STATE.activePeer ? "" : "disabled"}>Sync</button>
     </div>`;
   });
@@ -495,6 +502,112 @@ function promptFolder(game) {
   if (manual) $("folder-reset").onclick = () => save("");
 }
 
+// Some games keep progress in files like these, so it is the user's call.
+const SETTINGS_PATTERNS = ["*.ini", "*.cfg", "*.conf"];
+
+/** Choose which files and folders of a save take part in a sync. */
+async function promptFiles(game) {
+  // Known only while the other device is online and has been compared.
+  const peerRules = STATE.statuses[game.game_key]?.peer_rules || [];
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  let listing = { folder: "", items: [], rules: [] };
+  let error = "";
+  let changed = false;
+
+  const dlg = showDialog(`
+    <h3>What to sync: ${escapeHtml(game.app_name)}</h3>
+    <div class="sub">Anything unticked stays as it is on each device: it is not sent,
+      overwritten or deleted. This applies in both directions.</div>
+    <div id="files-body"></div>
+    <div class="actions"><button class="primary" id="files-close">Done</button></div>`);
+  const body = $("files-body");
+
+  const without = (remove) => listing.rules.filter((r) => !remove.some((o) => same(r, o)));
+
+  async function open(folder) {
+    const res = await api.post("/api/save-files", {
+      game_key: game.game_key, folder, peer_rules: peerRules,
+    });
+    if (res.ok) listing = res; else error = res.error;
+    render();
+  }
+
+  async function save(rules) {
+    const res = await api.post("/api/sync-rules", { game_key: game.game_key, rules });
+    error = res.ok ? "" : res.error;
+    changed = changed || res.ok;
+    await open(listing.folder);
+    return res.ok;
+  }
+
+  function render() {
+    const rows = listing.items.map((item, index) => {
+      const own = item.is_folder ? `${item.path}/` : item.path;
+      // Only the rule that covers an item can bring it back.
+      const inherited = item.rule && !same(item.rule, own);
+      const left = item.rule || item.peer_rule;
+      const why = item.peer_rule ? ` · left out on the other device by ${item.peer_rule}`
+        : inherited ? ` · left out by ${item.rule}` : "";
+      const size = (item.is_folder ? `${item.file_count} files · ` : "") + humanSize(item.size);
+      return `<div class="row">
+        <input type="checkbox" id="file-${index}" data-own="${escapeHtml(own)}"
+          ${left ? "" : "checked"} ${inherited || item.peer_rule ? "disabled" : ""}>
+        <label class="grow" for="file-${index}">
+          <div class="title">${escapeHtml(item.name)}${item.is_folder ? "/" : ""}</div>
+          <div class="sub">${escapeHtml(size + why)}</div></label>
+        ${item.is_folder && !left ? `<button data-open="${escapeHtml(item.path)}">Open</button>` : ""}
+      </div>`;
+    }).join("");
+    const settings = SETTINGS_PATTERNS.every((p) => listing.rules.some((r) => same(r, p)));
+    const chips = listing.rules.map((rule) => `<div class="row">
+        <code class="grow">${escapeHtml(rule)}</code>
+        <button data-remove="${escapeHtml(rule)}">Remove</button></div>`).join("")
+      + peerRules.map((rule) => `<div class="row">
+        <code class="grow">${escapeHtml(rule)}</code>
+        <span class="sub">set on the other device</span></div>`).join("");
+
+    body.innerHTML = `
+      ${error ? `<div class="sub" style="color:var(--err);margin-top:8px">${escapeHtml(error)}</div>` : ""}
+      ${listing.folder ? `<div class="actions" style="align-items:center">
+        <button id="files-up">Back</button><span class="sub">${escapeHtml(listing.folder)}</span></div>` : ""}
+      <div class="card files">${rows || '<div class="empty">There are no files here.</div>'}</div>
+      <label class="check" style="padding:10px 0;border:none">
+        <input type="checkbox" id="files-settings" ${settings ? "checked" : ""}>
+        <span><span class="title">Leave out common settings files</span><br>
+          <span class="sub">${SETTINGS_PATTERNS.join(", ")}. Check the list first: some games
+            keep progress in these files.</span></span></label>
+      <div style="display:flex;gap:8px">
+        <input type="text" id="files-pattern" placeholder="Leave out files matching, e.g. *.log or Shaders/">
+        <button id="files-add">Add</button></div>
+      ${chips ? `<div class="card files" style="max-height:150px">${chips}</div>` : ""}`;
+
+    body.querySelectorAll("[data-own]").forEach((box) => {
+      box.onchange = () => save(box.checked
+        ? without([box.dataset.own]) : [...listing.rules, box.dataset.own]);
+    });
+    body.querySelectorAll("[data-open]").forEach((b) => { b.onclick = () => open(b.dataset.open); });
+    body.querySelectorAll("[data-remove]").forEach((b) => {
+      b.onclick = () => save(without([b.dataset.remove]));
+    });
+    if (listing.folder) {
+      $("files-up").onclick = () => open(listing.folder.split("/").slice(0, -1).join("/"));
+    }
+    $("files-settings").onchange = (event) =>
+      save([...without(SETTINGS_PATTERNS), ...(event.target.checked ? SETTINGS_PATTERNS : [])]);
+    const add = async () => {
+      const pattern = $("files-pattern").value.trim();
+      if (pattern && !(await save([...listing.rules, pattern]))) $("files-pattern").value = pattern;
+    };
+    $("files-add").onclick = add;
+    $("files-pattern").onkeydown = (event) => { if (event.key === "Enter") add(); };
+  }
+
+  $("files-close").onclick = () => dlg.close();
+  // Also covers closing with Escape: the comparison shown behind is now stale.
+  dlg.addEventListener("close", () => { if (changed) loadSyncStatus(); }, { once: true });
+  await open("");
+}
+
 // ---------- actions ----------
 
 async function syncGame(gameKey, resolution) {
@@ -559,6 +672,10 @@ document.addEventListener("click", async (event) => {
   }
   if (target.dataset.folder) {
     promptFolder(STATE.games.find((g) => g.game_key === target.dataset.folder));
+    return;
+  }
+  if (target.dataset.files) {
+    await promptFiles(STATE.games.find((g) => g.game_key === target.dataset.files));
     return;
   }
   if (target.dataset.sync) { await syncGame(target.dataset.sync); return; }

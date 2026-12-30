@@ -91,11 +91,11 @@ detected one is missing or wrong. On the PC, use *Folder…* next to the game. A
 folder shared by many games, such as your home folder or all of `AppData`, is
 refused.
 
-**Choose what to sync** goes further and leaves out single files, whole folders, or
+**Choose what to sync** (*Files…* on the PC) goes further and leaves out single files, whole folders, or
 names such as `*.ini` — handy to keep different graphics settings on each device.
 What you leave out stays as it is on both: it is not compared, sent, overwritten or
-deleted. The rules of both devices are added together, so setting them on the
-handheld is enough. Both devices need version 0.4.0 or later for this. After
+deleted. The rules of both devices are added together, so setting them on
+either one is enough. Both devices need version 0.4.0 or later for this. After
 changing the rules, the next sync may ask once which save to keep.
 
 ## Conflict handling

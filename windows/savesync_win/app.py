@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 
+from savesync import rules as sync_rules
 from savesync.archive import list_backups
 from savesync.client import SyncClient
 from savesync.discovery import DiscoveryService
@@ -143,6 +144,8 @@ class SaveSyncApp:
         app.router.add_get("/api/backups", self._ui_backups)
         app.router.add_post("/api/lookup-online", self._ui_lookup_online)
         app.router.add_post("/api/manual-path", self._ui_manual_path)
+        app.router.add_post("/api/save-files", self._ui_save_files)
+        app.router.add_post("/api/sync-rules", self._ui_sync_rules)
         app.router.add_post("/api/quit", self._ui_quit)
 
         self._ui_runner = web.AppRunner(app, access_log=None)
@@ -173,13 +176,50 @@ class SaveSyncApp:
         resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
         return web.json_response({"resolved": resolved})
 
+    @staticmethod
+    async def _json_body(request: web.Request) -> Dict[str, Any]:
+        """The request's JSON, refusing requests another web site could forge.
+
+        Browsers only let another site send JSON after a CORS preflight, which
+        we never answer, so checking the type keeps web pages out.
+        """
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType(
+                text='{"ok": false, "error": "expected JSON"}', content_type="application/json"
+            )
+        return await request.json()
+
+    async def _ui_save_files(self, request: web.Request) -> web.Response:
+        """One level of a save folder, for choosing what to sync.
+
+        ``peer_rules`` are the other device's, so its choices can be shown too.
+        """
+        body = await self._json_body(request)
+        try:
+            peer_rules = sync_rules.normalise(body.get("peer_rules") or [])
+            listing = await asyncio.to_thread(
+                self.provider.browse_save, str(body["game_key"]), str(body.get("folder") or "")
+            )
+            for item in listing["items"]:
+                item["peer_rule"] = sync_rules.matching_rule(
+                    item["path"], peer_rules, item["is_folder"]
+                )
+            return web.json_response({"ok": True, **listing})
+        except (ValueError, OSError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def _ui_sync_rules(self, request: web.Request) -> web.Response:
+        """Replace this PC's rules for which files of a game are left out."""
+        body = await self._json_body(request)
+        try:
+            saved = self.provider.set_rules(str(body["game_key"]), body.get("rules"))
+            return web.json_response({"ok": True, "rules": list(saved)})
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
     async def _ui_manual_path(self, request: web.Request) -> web.Response:
         """Point a game at a folder; an empty path goes back to the detected one."""
-        # Browsers only let another site send JSON after a CORS preflight, which
-        # we never answer, so this keeps web pages from choosing the folder.
-        if request.content_type != "application/json":
-            return web.json_response({"ok": False, "error": "expected JSON"}, status=415)
-        body = await request.json()
+        body = await self._json_body(request)
         try:
             path = await asyncio.to_thread(
                 self.provider.set_manual_path, str(body["game_key"]), str(body.get("path") or "")
