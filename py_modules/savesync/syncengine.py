@@ -16,10 +16,14 @@ from . import paths
 from . import protocol
 from .protocol import PeerUnavailable, ProtocolError
 from .rules import combine, normalise
+from .state import SaveBusy
 
 # What the user picked in the conflict dialog.
 KEEP_LOCAL = "local"
 KEEP_REMOTE = "remote"
+
+# The game is being played on some device; wait until it closes.
+OPEN = "open"
 
 # States in which there was nothing to compare or move.
 NOT_SYNCED = (mf.EMPTY, "unavailable", "remote_missing")
@@ -44,6 +48,8 @@ class SyncEngine:
         self.client = client
         self._logger = logger
         self._locks: Dict[str, asyncio.Lock] = {}
+        #: The versions last shown to the user in a conflict, per game and peer.
+        self._asked: Dict[str, Dict[str, Tuple[str, str]]] = {}
 
     def _log(self, message: str) -> None:
         if self._logger:
@@ -66,6 +72,24 @@ class SyncEngine:
         local: Optional[mf.Manifest] = None,
     ) -> Dict[str, Any]:
         """Compare both sides and report what a sync would do.
+
+        See ``_compare`` for the arguments.
+        """
+        payload = await self._compare(peer, game_key, refresh, local)
+        return self._public(payload)
+
+    @staticmethod
+    def _public(payload: Dict[str, Any]) -> Dict[str, Any]:
+        return {key: value for key, value in payload.items() if not key.startswith("_")}
+
+    async def _compare(
+        self,
+        peer: Dict[str, Any],
+        game_key: str,
+        refresh: bool = True,
+        local: Optional[mf.Manifest] = None,
+    ) -> Dict[str, Any]:
+        """``status``, plus what is needed to compare the peers with each other.
 
         ``refresh`` re-enumerates this device's games first. Callers looping over
         many games should refresh once themselves and pass ``False``: a rescan
@@ -157,8 +181,14 @@ class SyncEngine:
         payload["rules"] = list(rules)
         payload["peer_rules"] = list(peer_rules)
         payload["peer_supports_rules"] = "excludes" in remote_meta
+        # Older versions send neither, and nothing speaks against them.
+        payload["peer_auto_sync"] = remote_meta.get("auto_sync") is not False
+        payload["peer_running"] = bool(remote_meta.get("running"))
         payload["peer_id"] = peer["device_id"]
         payload["peer_name"] = peer.get("name", "")
+        held = remote_meta.get("held")
+        payload["_held"] = held if isinstance(held, list) else []
+        payload["_remote"] = remote
         payload["diff"] = mf.diff_manifests(remote, local).to_dict()
         return payload
 
@@ -219,31 +249,126 @@ class SyncEngine:
             [peer for peer, ok in zip(peers, up) if not ok],
         )
 
+    async def _ask_open_games(self, peers: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+        """Which games are open, and on which devices, this one included.
+
+        Asked before every sync. A game open anywhere is not synced with anyone:
+        its save is about to change, or would change under the player's feet.
+        """
+
+        async def ask(peer: Dict[str, Any]):
+            try:
+                return await self.client.running_games(peer)
+            except (PeerUnavailable, ProtocolError) as exc:
+                # The sync itself will run into the same trouble and report it.
+                self._log(f"could not ask {peer.get('name')} for its open games: {exc}")
+                return set()
+
+        answers = await asyncio.gather(*(ask(peer) for peer in peers))
+        opened: Dict[str, List[str]] = {}
+        for game_key in self.store.running_games:
+            opened.setdefault(game_key, []).append("this device")
+        for peer, games in zip(peers, answers):
+            for game_key in games:
+                opened.setdefault(game_key, []).append(peer.get("name") or "another device")
+        return opened
+
+    @staticmethod
+    def _open_status(devices: List[str]) -> Dict[str, Any]:
+        return {
+            "state": OPEN,
+            "reason": f"Open on {' and '.join(devices)}. It can sync once it is closed.",
+            "needs_user_choice": False,
+        }
+
+    async def _compare_all(
+        self, peers: List[Dict[str, Any]], game_key: str, refresh: bool = False
+    ) -> List[Dict[str, Any]]:
+        """Which version of a game each device has, next to ours. Writes nothing."""
+        entry = await asyncio.to_thread(self.provider.get, game_key, refresh)
+        local = await asyncio.to_thread(self.provider.manifest, game_key, False)
+
+        async def compare(peer: Dict[str, Any]) -> Dict[str, Any]:
+            try:
+                status = await self._compare(peer, game_key, refresh=False, local=local)
+            except Exception as exc:  # One device's trouble must not stop the rest.
+                status = self._failure(game_key, exc)
+                status["app_name"] = getattr(entry, "app_name", "")
+            return self._with_peer(status, peer)
+
+        return list(await asyncio.gather(*(compare(peer) for peer in peers)))
+
+    def _failure(self, game_key: str, exc: Exception) -> Dict[str, Any]:
+        self._log(f"{game_key}: {exc!r}")
+        return {
+            "game_key": game_key,
+            "state": "error",
+            "reason": str(exc) or type(exc).__name__,
+            "unreachable": isinstance(exc, PeerUnavailable),
+            "needs_user_choice": False,
+            "action": "none",
+            "ok": False,
+        }
+
+    @staticmethod
+    def _continues(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
+        """Whether a peer's version is the same as another's, or came after it."""
+        shared = combine(
+            combine(tuple(one["rules"]), tuple(one["peer_rules"])), tuple(other["peer_rules"])
+        )
+        if one["_remote"].without(shared).digest == other["_remote"].without(shared).digest:
+            return True
+
+        def had(status: Dict[str, Any], digest: str) -> bool:
+            held, current = status["_held"], status["remote_digest"]
+            return digest in held and (
+                current not in held or held.index(digest) < held.index(current)
+            )
+
+        # Back on an old version of its own: somebody restored it on purpose.
+        went_back = other["remote_digest"] in other["_held"][:-1]
+        return (
+            had(one, other["remote_digest"])
+            and not had(other, one["remote_digest"])
+            and not went_back
+        )
+
+    def _decide(self, found: List[Dict[str, Any]]) -> Optional[str]:
+        """Which device has the newest version: a peer's id, or "" for this one.
+
+        ``None`` if nobody can tell. The rival versions are then marked as a
+        conflict, also when it is two peers that disagree and not us.
+        """
+        newer = [s for s in found if s["state"] in (mf.DOWNLOAD, mf.REMOTE_ONLY)]
+        rivals = newer + [s for s in found if s["state"] == mf.CONFLICT]
+        if not rivals:
+            return ""
+        for candidate in newer:
+            if all(self._continues(candidate, rival) for rival in rivals):
+                return candidate["peer_id"]
+        for status in newer:
+            status["state"] = mf.CONFLICT
+            status["needs_user_choice"] = True
+            status["reason"] = "Several devices have newer versions that differ from each other."
+        return None
+
     async def status_all(self, peers: List[Dict[str, Any]]) -> Dict[str, Any]:
         """Status of every enabled, resolved game against each device."""
         reachable, offline = await self._split_reachable(peers)
         # One sweep for the whole batch; each status() then reuses the cache.
         games = await asyncio.to_thread(self.provider.list_games, True) if reachable else []
+        opened = await self._ask_open_games(reachable)
         statuses: List[Dict[str, Any]] = []
-
-        async def compare(peer: Dict[str, Any], entry, local: mf.Manifest) -> Dict[str, Any]:
-            try:
-                status = await self.status(peer, entry.game_key, refresh=False, local=local)
-            except (PeerUnavailable, ProtocolError) as exc:
-                status = {
-                    "game_key": entry.game_key,
-                    "app_name": entry.app_name,
-                    "state": "error",
-                    "reason": str(exc),
-                    "needs_user_choice": False,
-                }
-            return self._with_peer(status, peer)
 
         for entry in games:
             if not entry.enabled or not entry.is_resolved:
                 continue
-            local = await asyncio.to_thread(self.provider.manifest, entry.game_key, False)
-            statuses += await asyncio.gather(*(compare(p, entry, local) for p in reachable))
+            found = await self._compare_all(reachable, entry.game_key)
+            self._decide(found)
+            for status in found:
+                if entry.game_key in opened and status["state"] not in NOT_SYNCED:
+                    status.update(self._open_status(opened[entry.game_key]))
+                statuses.append(self._public(status))
         return {"statuses": statuses, "offline": [peer["device_id"] for peer in offline]}
 
     @staticmethod
@@ -258,12 +383,20 @@ class SyncEngine:
         game_key: str,
         resolution: Optional[str] = None,
         refresh: bool = True,
+        automatic: bool = False,
+        expect: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Sync one game.
+        """Sync one game with one device.
 
         ``resolution`` is the user's answer to a conflict: ``"local"`` to keep
         this device's save, ``"remote"`` to keep the peer's. Without it, a
         conflict is reported and nothing is written.
+
+        ``expect`` is the peer's version the decision was based on; if it has
+        another one by now, nothing is written either.
+
+        An ``automatic`` sync respects the peer's wish not to have any for this
+        game.
         """
         async with self._lock_for(game_key):
             started = time.time()
@@ -272,6 +405,32 @@ class SyncEngine:
 
             if state in ("unavailable", "remote_missing", "error"):
                 return {**status, "action": "none", "ok": False}
+
+            if status.get("peer_running"):
+                return {
+                    **status,
+                    **self._open_status([peer.get("name") or "the other device"]),
+                    "action": "none",
+                    "ok": False,
+                }
+            if automatic and not status.get("peer_auto_sync", True):
+                self._log(f"{game_key}: {peer.get('name')} only syncs it by hand")
+                return {**status, "needs_user_choice": False, "action": "none", "ok": True}
+
+            if expect is not None and status["remote_digest"] != expect:
+                raise ProtocolError(
+                    f"the save on {peer.get('name') or 'the other device'} changed meanwhile; "
+                    "sync again"
+                )
+
+            if state in (mf.IN_SYNC, mf.EMPTY):
+                # Nothing to move: record the agreed state so the next
+                # comparison has an ancestor to reason about.
+                if state == mf.IN_SYNC and status.get("local_digest"):
+                    self.store.record_sync(
+                        game_key, peer["device_id"], status["local_digest"], "none"
+                    )
+                return {**status, "action": "none", "ok": True}
 
             if resolution == KEEP_LOCAL:
                 action = protocol.DIRECTION_UPLOAD
@@ -282,19 +441,8 @@ class SyncEngine:
                 return {**status, "action": "none", "ok": False}
             elif state in (mf.UPLOAD, mf.LOCAL_ONLY):
                 action = protocol.DIRECTION_UPLOAD
-            elif state in (mf.DOWNLOAD, mf.REMOTE_ONLY):
-                action = protocol.DIRECTION_DOWNLOAD
             else:
-                # Already in sync, or nothing anywhere: record the agreed state
-                # so the next comparison has an ancestor to reason about.
-                if state == mf.IN_SYNC and status.get("local_digest"):
-                    self.store.record_sync(
-                        game_key,
-                        peer["device_id"],
-                        status["local_digest"],
-                        "none",
-                    )
-                return {**status, "action": "none", "ok": True}
+                action = protocol.DIRECTION_DOWNLOAD
 
             peer_rules = tuple(status.get("peer_rules") or ())
             if (
@@ -310,10 +458,13 @@ class SyncEngine:
                 )
 
             self._log(f"{game_key}: {action} to/from {peer.get('name')}")
-            if action == protocol.DIRECTION_UPLOAD:
-                result = await self.client.upload(peer, game_key, peer_rules)
-            else:
-                result = await self.client.download(peer, game_key, peer_rules)
+            uploading = action == protocol.DIRECTION_UPLOAD
+            transfer = self.client.upload if uploading else self.client.download
+            try:
+                with self.store.transferring(game_key, writing=not uploading):
+                    result = await transfer(peer, game_key, peer_rules)
+            except SaveBusy as exc:
+                raise ProtocolError(str(exc)) from exc
 
             # The version just replaced is part of this device's history. So is one
             # the user turned down: other devices holding it are behind too, and
@@ -339,17 +490,29 @@ class SyncEngine:
         game_key: str,
         resolution: Optional[str] = None,
         resolution_peer: str = "",
+        automatic: bool = False,
+        launching: bool = False,
     ) -> List[Dict[str, Any]]:
         """Sync one game with every device, so that all end up on the same save.
 
-        ``resolution`` answers the conflict with ``resolution_peer`` only; that
-        device goes first so the rest receive whatever was chosen. Returns one
+        ``resolution`` answers a conflict for all of them: keep this device's
+        version, or the one ``resolution_peer`` has. Returns one
         outcome per device, with state ``offline`` for those that do not answer.
+
+        Nothing happens while the game is open somewhere. ``launching`` is for
+        the device just starting it, which still has to get the newest save.
         """
         reachable, offline = await self._split_reachable(peers)
-        outcomes = await self._sync_with(
-            reachable, game_key, resolution, resolution_peer, refresh=True
-        )
+        opened = (await self._ask_open_games(reachable)).get(game_key, [])
+        if launching:
+            opened = [device for device in opened if device != "this device"]
+        if opened:
+            held = {"game_key": game_key, **self._open_status(opened), "action": "none", "ok": False}
+            outcomes = [self._with_peer(held, peer) for peer in reachable]
+        else:
+            outcomes = await self._sync_with(
+                reachable, game_key, resolution, resolution_peer, refresh=True, automatic=automatic
+            )
         return outcomes + [
             self._with_peer(
                 {
@@ -372,50 +535,82 @@ class SyncEngine:
         resolution: Optional[str] = None,
         resolution_peer: str = "",
         refresh: bool = False,
+        automatic: bool = False,
     ) -> List[Dict[str, Any]]:
-        outcomes: Dict[str, Dict[str, Any]] = {}
+        """Compare everyone's version, settle which one wins, and only then move it.
 
-        async def sync(peer: Dict[str, Any], answer: Optional[str], sweep: bool) -> Dict[str, Any]:
+        With a conflict nothing is written on any device.
+        """
+        found = await self._compare_all(peers, game_key, refresh)
+        outcomes = {
+            status["peer_id"]: {**self._public(status), "action": "none", "ok": False}
+            for status in found
+        }
+        for status in found:
+            if status.get("peer_running"):
+                held = self._open_status([status["peer_name"]])
+                return [{**outcome, **held} for outcome in outcomes.values()]
+
+        taking_part = [
+            status
+            for status in found
+            if status["state"] not in ("error", "unavailable", "remote_missing")
+            and (not automatic or status["peer_auto_sync"])
+        ]
+        winner = self._decide(taking_part)
+        versions = {
+            s["peer_id"]: (s["local_digest"], s["remote_digest"]) for s in taking_part
+        }
+        if resolution and self._asked.get(game_key) == versions:
+            # Only for the versions the user was shown. Any other is asked again.
+            winner = resolution_peer if resolution == KEEP_REMOTE else ""
+        if winner is None:
+            self._log(f"{game_key}: conflict, waiting for the user to choose")
+            self._asked[game_key] = versions
+            for status in taking_part:
+                outcomes[status["peer_id"]].update(self._public(status))
+            return list(outcomes.values())
+
+        by_id = {peer["device_id"]: peer for peer in peers}
+        expected = {s["peer_id"]: s["remote_digest"] for s in taking_part}
+
+        async def move(peer_id: str, keep: str) -> bool:
             try:
-                outcome = await self.sync_game(peer, game_key, answer, refresh=sweep)
-            except Exception as exc:  # One device's trouble must not stop the rest.
-                self._log(f"{game_key}: failed with {peer.get('name')}: {exc!r}")
-                outcome = {
-                    "game_key": game_key,
-                    "state": "error",
-                    "reason": str(exc) or type(exc).__name__,
-                    "unreachable": isinstance(exc, PeerUnavailable),
-                    "needs_user_choice": False,
-                    "action": "none",
-                    "ok": False,
-                }
-            return self._with_peer(outcome, peer)
+                outcome = await self.sync_game(
+                    by_id[peer_id], game_key, keep, False, automatic, expected[peer_id]
+                )
+            except Exception as exc:
+                outcome = self._failure(game_key, exc)
+            outcomes[peer_id] = self._with_peer(outcome, by_id[peer_id])
+            return outcome["ok"]
 
-        ordered = sorted(peers, key=lambda peer: peer["device_id"] != resolution_peer)
-        behind: List[Dict[str, Any]] = []
-        for index, peer in enumerate(ordered):
-            answer = resolution if peer["device_id"] == resolution_peer else None
-            outcome = await sync(peer, answer, refresh and index == 0)
-            outcomes[peer["device_id"]] = outcome
-            if outcome["action"] == protocol.DIRECTION_DOWNLOAD:
-                # The devices already visited have not seen this version.
-                behind = [
-                    earlier
-                    for earlier in ordered[:index]
-                    if outcomes[earlier["device_id"]]["state"] not in ("error", "remote_missing")
-                ]
-
-        for peer in behind:
-            outcome = await sync(peer, None, False)
-            # "Already up to date" would hide what the first visit did.
-            if outcome["action"] != "none" or not outcome["ok"]:
-                outcomes[peer["device_id"]] = outcome
+        if winner and not await move(winner, KEEP_REMOTE):
+            return list(outcomes.values())  # Without it there is nothing to pass on.
+        for status in taking_part:
+            peer_id = status["peer_id"]
+            if peer_id == winner:
+                continue
+            if not winner and status["state"] in (mf.IN_SYNC, mf.EMPTY):
+                if status["state"] == mf.IN_SYNC:
+                    self.store.record_sync(game_key, peer_id, status["local_digest"], "none")
+                outcomes[peer_id]["ok"] = True
+            else:
+                await move(peer_id, KEEP_LOCAL)
+        self._asked.pop(game_key, None)
         return list(outcomes.values())
 
-    async def sync_all(self, peers: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Sync every game with every device, leaving conflicts for the user."""
+    async def sync_all(
+        self, peers: List[Dict[str, Any]], automatic: bool = False
+    ) -> Dict[str, Any]:
+        """Sync every game with every device, leaving conflicts for the user.
+
+        Games open on some device are left out, and in an ``automatic`` run also
+        those set to sync by hand only.
+        """
         reachable, offline = await self._split_reachable(peers)
         games = await asyncio.to_thread(self.provider.list_games, True) if reachable else []
+        opened = await self._ask_open_games(reachable)
+        waiting: List[Dict[str, Any]] = []
         synced: List[Dict[str, Any]] = []
         conflicts: List[Dict[str, Any]] = []
         failures: List[Dict[str, Any]] = []
@@ -423,6 +618,8 @@ class SyncEngine:
 
         for entry in games:
             if not entry.enabled:
+                continue
+            if automatic and not entry.auto_sync:
                 continue
             name = {"game_key": entry.game_key, "app_name": entry.app_name}
             if not entry.is_resolved:
@@ -438,12 +635,21 @@ class SyncEngine:
                 )
                 continue
 
-            outcomes = await self._sync_with(reachable, entry.game_key)
+            devices = list(opened.get(entry.game_key, []))
+            if entry.game_key in self.store.running_games and "this device" not in devices:
+                devices.append("this device")  # Opened since this run began.
+            if devices:
+                waiting.append({**name, "reason": self._open_status(devices)["reason"]})
+                continue
+
+            outcomes = await self._sync_with(reachable, entry.game_key, automatic=automatic)
             for outcome in outcomes:
                 if outcome["state"] == "error":
                     failures.append(
                         {**name, "error": outcome["reason"], "peer_name": outcome["peer_name"]}
                     )
+                elif outcome["state"] == OPEN:
+                    waiting.append({**name, "reason": outcome["reason"]})
                 elif outcome["state"] == mf.CONFLICT and not outcome["ok"]:
                     conflicts.append(outcome)
                 elif outcome["action"] != "none":
@@ -463,12 +669,13 @@ class SyncEngine:
         self._log(
             f"sync-all finished: {len(synced)} synced, "
             f"{len(conflicts)} conflict(s), {len(failures)} failure(s), "
-            f"{len(skipped)} skipped, {len(offline)} device(s) offline"
+            f"{len(skipped)} skipped, {len(waiting)} open, {len(offline)} device(s) offline"
         )
         return {
             "synced": synced,
             "conflicts": conflicts,
             "failures": failures,
             "skipped": skipped,
+            "open": waiting,
             "offline": [peer.get("name", "") for peer in offline],
         }

@@ -7,7 +7,7 @@ import contextlib
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Set, Tuple
 
 import aiohttp
 
@@ -132,6 +132,21 @@ class SyncClient:
                     return await response.json()
         except aiohttp.ClientError as exc:
             raise PeerUnavailable(str(exc)) from exc
+
+    async def running_games(self, peer: Dict[str, Any]) -> Set[str]:
+        """The games open on the peer. Versions before 0.5.1 cannot tell."""
+        address, port = self._endpoint(peer)
+        url = self._base(address, port) + protocol.EP_RUNNING
+        try:
+            async with aiohttp.ClientSession(timeout=PROBE_TIMEOUT) as session:
+                async with session.get(url, headers=self._auth_headers(peer)) as response:
+                    if response.status == 404:
+                        return set()
+                    await self._raise_for_status(response)
+                    payload = await response.json()
+                    return {str(game_key) for game_key in payload.get("running") or []}
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise PeerUnavailable(str(exc) or "no answer") from exc
 
     async def remote_manifest_detail(
         self, peer: Dict[str, Any], game_key: str

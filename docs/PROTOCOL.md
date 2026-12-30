@@ -88,6 +88,25 @@ versions the other has had since their last agreement, that side is merely behin
 the sync goes one way. If neither or both are, it is a conflict. Versions before 0.5.0
 send neither field, which counts as no history.
 
+## Before anything moves
+
+A sync first asks every reachable device two things, and only then decides.
+
+1. `GET /api/v1/running` returns `{"running": ["<game key>", …]}`, the games open there.
+   A game open on any device is not synced with any of them. Versions before 0.5.1 answer
+   404, which counts as none. The manifest repeats it as `running`, and the archive
+   endpoints answer `409` for an open game, in case it was opened after asking.
+2. The manifests, from all devices at once. One version wins if it is the same as, or
+   continues, every other. If none does, the game is a conflict and no device is touched.
+
+The winner is then downloaded, if it is not already here, and uploaded to the devices that
+are behind. Each step is dropped if that device's version is no longer the one the decision
+was based on. The archive endpoints also answer `409` while the save is in another transfer.
+
+The manifest's `auto_sync` is false for games the serving device only syncs by hand.
+Syncs nobody asked for skip those. When two paired devices discover each other, the one
+with the lower `device_id` starts; the other checks again 45 seconds later.
+
 ## Leaving files out
 
 Each device can hold rules for which files of a game to skip (`rules.py`). A sync

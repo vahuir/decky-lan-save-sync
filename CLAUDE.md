@@ -111,8 +111,16 @@ re-parses shortcuts and re-runs the heuristic for every game, so batch callers s
 
 ### Several devices
 
-`sync_everywhere` and `sync_all` visit every reachable peer, then return to the ones
-visited before a download. Ancestors are kept per peer, so versions that travelled
+A sync has two phases, and must keep them apart. First it asks every reachable peer which
+games are open (`_ask_open_games`) and which version it has (`_compare_all`), writing
+nothing. `_decide` then picks the one version that continues all the others, or none, which
+is a conflict that holds every device. Only then does `_sync_with` move data, and each step
+carries the peer version it was decided on (`expect`).
+
+`autosync.py` starts syncs when a peer appears. `Store.running_games` is what is open here:
+Steam events on the Deck, processes on Windows (`savesync_win/running.py`).
+
+Ancestors are kept per peer, so versions that travelled
 through a third device would look like conflicts; `SyncEngine._settle` clears those up
 with the version history in `state.py` (`held`). It may only ever turn a conflict into a
 one-way sync when one side provably had the other's version.

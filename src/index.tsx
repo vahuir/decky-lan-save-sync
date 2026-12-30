@@ -3,11 +3,11 @@ import { addEventListener, definePlugin, removeEventListener, toaster } from "@d
 import { useCallback, useEffect, useState } from "react";
 import { FaCloudArrowUp } from "react-icons/fa6";
 
-import { getStatus, onGameEvent } from "./api";
+import { getStatus, onGameEvent, setRunningGames } from "./api";
 import { DeviceSection } from "./components/DeviceSection";
 import { GamesSection } from "./components/GamesSection";
 import { SettingsSection } from "./components/SettingsSection";
-import { registerGameLifetime } from "./steam";
+import { registerGameLifetime, runningGames } from "./steam";
 import type { Status } from "./types";
 
 const EVT_PEERS = "savesync_peers_changed";
@@ -16,6 +16,15 @@ const EVT_CONFLICT = "savesync_conflict";
 
 function toast(title: string, body: string) {
   toaster.toast({ title, body });
+}
+
+/** Tells the backend what is open, in case an event was missed. */
+function reportRunningGames() {
+  const games = runningGames();
+  if (!games) return;
+  setRunningGames(games).catch((error) =>
+    console.error("[savesync] could not report the open games", error),
+  );
 }
 
 function Content() {
@@ -31,14 +40,23 @@ function Content() {
   }, []);
 
   useEffect(() => {
+    reportRunningGames();
     void refresh();
     const listener = () => void refresh();
+    // Saves that changed on their own: the list shown is out of date.
+    const syncListener = (action: string) => {
+      if (action === "automatic" || action === "received") {
+        setRefreshToken((value) => value + 1);
+      }
+    };
     addEventListener(EVT_PEERS, listener);
+    addEventListener<[string, string, string]>(EVT_SYNC, syncListener);
     // Poll slowly as a backstop: discovery events cover most changes, but a
     // peer going quiet is only noticed on the next sweep.
     const timer = setInterval(() => void refresh(), 10000);
     return () => {
       removeEventListener(EVT_PEERS, listener);
+      removeEventListener(EVT_SYNC, syncListener);
       clearInterval(timer);
     };
   }, [refresh]);
@@ -78,6 +96,7 @@ function Content() {
 export default definePlugin(() => {
   // Auto-sync: pull the newest save before a game starts, push it back
   // when it exits. The backend skips games Steam Cloud already covers.
+  reportRunningGames();
   const unhook = registerGameLifetime((appName, running, steamAppId) => {
     onGameEvent(appName, running, steamAppId).catch((error) =>
       console.error("[savesync] auto-sync failed", error),
@@ -88,7 +107,9 @@ export default definePlugin(() => {
     if (action === "upload") toast("Save uploaded", `${gameKey} → ${peerName}`);
     else if (action === "download") toast("Save downloaded", `${gameKey} ← ${peerName}`);
     else if (action === "received") toast("Save updated", `${peerName} sent a new ${gameKey} save`);
-    else if (action === "paired") toast("Device paired", peerName);
+    else if (action === "automatic" && gameKey !== "0") {
+      toast("Saves synced", `${gameKey} game${gameKey === "1" ? "" : "s"} with ${peerName}`);
+    } else if (action === "paired") toast("Device paired", peerName);
   };
 
   const conflictListener = (gameKey: string, appName: string) => {

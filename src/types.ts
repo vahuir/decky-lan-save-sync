@@ -93,6 +93,7 @@ export interface Settings {
   port: number;
   auto_sync_on_game_close: boolean;
   auto_sync_on_game_launch: boolean;
+  auto_sync_on_connect: boolean;
   discovery_enabled: boolean;
   wiki_lookup_enabled: boolean;
   steam_games_enabled: boolean;
@@ -129,6 +130,7 @@ export type SyncState =
   | "remote_missing"
   | "unavailable"
   | "offline"
+  | "open"
   | "error";
 
 export interface SyncStatus {
@@ -138,6 +140,8 @@ export interface SyncStatus {
   reason: string;
   needs_user_choice: boolean;
   newer_side?: "local" | "remote" | "equal";
+  local_digest?: string;
+  remote_digest?: string;
   local_newest?: number;
   remote_newest?: number;
   local_files?: number;
@@ -174,6 +178,8 @@ export interface SyncSummary {
   conflicts: SyncResult[];
   failures: { game_key: string; app_name: string; error: string; peer_name: string }[];
   skipped: { game_key: string; app_name: string; reason: string }[];
+  /** Left alone because the game is open on some device. */
+  open: { game_key: string; app_name: string; reason: string }[];
   /** Names of the paired devices that did not answer. */
   offline: string[];
 }

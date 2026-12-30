@@ -6,6 +6,8 @@
  * plugin down with it.
  */
 
+import { Router } from "@decky/ui";
+
 /** Steam's app_type bitmask values: a regular game, and a non-Steam shortcut. */
 const APP_TYPE_GAME = 1;
 const APP_TYPE_SHORTCUT = 1073741824;
@@ -40,6 +42,25 @@ function appOverview(appId: number): AppOverview | undefined {
   }
 }
 
+/** The name and Steam id of a game, or nothing for tools, music and the like. */
+function identify(overview: AppOverview | undefined) {
+  const isShortcut = overview?.app_type === APP_TYPE_SHORTCUT;
+  const name = overview?.display_name?.trim();
+  if (!overview || !name || (!isShortcut && overview.app_type !== APP_TYPE_GAME)) return undefined;
+  return { name, steam_app_id: isShortcut ? 0 : overview.appid };
+}
+
+/** The games open right now, or undefined if Steam does not say. */
+export function runningGames() {
+  try {
+    const apps = Router?.RunningApps as unknown as AppOverview[] | undefined;
+    if (!Array.isArray(apps)) return undefined;
+    return apps.map(identify).filter((game) => game !== undefined);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Subscribe to games starting and stopping.
  *
@@ -54,12 +75,8 @@ export function registerGameLifetime(
     const registration =
       typeof SteamClient !== "undefined"
         ? SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.((update) => {
-            const overview = appOverview(update.unAppID);
-            if (!overview) return;
-            const isShortcut = overview.app_type === APP_TYPE_SHORTCUT;
-            if (!isShortcut && overview.app_type !== APP_TYPE_GAME) return;
-            const name = overview.display_name?.trim();
-            if (name) handler(name, update.bRunning, isShortcut ? 0 : update.unAppID);
+            const game = identify(appOverview(update.unAppID));
+            if (game) handler(game.name, update.bRunning, game.steam_app_id);
           })
         : undefined;
 

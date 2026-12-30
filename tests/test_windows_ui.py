@@ -1,5 +1,6 @@
 """The local control API of the Windows companion, without its sync server."""
 
+import asyncio
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 from aiohttp import web  # noqa: E402
 
 from savesync.provider import GameEntry  # noqa: E402
+from savesync_win import running  # noqa: E402
 from savesync_win.app import SaveSyncApp  # noqa: E402
 
 
@@ -80,6 +82,57 @@ class FileChoiceTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.status, 415)
         self.assertEqual(self.app.provider.rules_for("game"), ())
+
+
+
+class RunningGamesTests(unittest.TestCase):
+    def test_matches_programs_inside_the_game_folder(self):
+        base = Path(tempfile.gettempdir()) / "games"
+        folders = {
+            "one": str(base / "One"),
+            "one-more": str(base / "One More"),
+            "root": Path(base.anchor).anchor,
+            "none": "",
+        }
+        programs = [str(base / "One" / "bin" / "game.exe")]
+        self.assertEqual(running.running_games(folders, programs), {"one"})
+
+    @unittest.skipUnless(sys.platform == "win32", "lists Windows processes")
+    def test_sees_real_programs(self):
+        folder = str(Path(getattr(sys, "_base_executable", sys.executable)).parent)
+        self.assertEqual(
+            running.running_games({"python": folder}, running.program_paths()), {"python"}
+        )
+
+
+class GameClosedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_closing_a_game_syncs_it_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict("os.environ", {"LOCALAPPDATA": tmp}):
+                app = SaveSyncApp()
+            app.store.add_peer("deck", "Deck", "token", address="127.0.0.1")
+            entry = GameEntry(game_key="game", app_name="Game", save_path=tmp, install_dir=tmp)
+            app.provider = mock.Mock()
+            app.provider.list_games.return_value = [entry]
+            app.provider.get.return_value = entry
+            app.engine = mock.Mock(sync_everywhere=mock.AsyncMock(return_value=[]))
+            app._online = lambda: {"deck"}
+            seen = iter([[str(Path(tmp) / "g.exe")], [str(Path(tmp) / "g.exe")]])
+            opened = []
+
+            def programs():
+                opened.append(set(app.store.running_games))
+                return next(seen, [])
+
+            with mock.patch.object(running, "program_paths", programs), mock.patch(
+                "savesync_win.app.WATCH_INTERVAL", 0.01
+            ):
+                watcher = asyncio.create_task(app._watch_games())
+                await asyncio.sleep(0.4)
+                watcher.cancel()
+            self.assertIn({"game"}, opened)
+            app.engine.sync_everywhere.assert_awaited_once()
+            self.assertEqual(app.engine.sync_everywhere.await_args.args[1], "game")
 
 
 if __name__ == "__main__":

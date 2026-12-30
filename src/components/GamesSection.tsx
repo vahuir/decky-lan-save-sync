@@ -67,7 +67,7 @@ export function GamesSection({ status, toast, refreshToken }: Props) {
     void loadStatuses();
   }, [loadStatuses, refreshToken]);
 
-  /** Syncs with every device; a resolution answers the conflict with one of them. */
+  /** Syncs with every device; a resolution says whose version wins. */
   const runSync = async (game: Game, resolution = "", deviceId = "") => {
     if (!hasPeers) {
       toast("No paired devices", "Pair a device first.");
@@ -82,15 +82,12 @@ export function GamesSection({ status, toast, refreshToken }: Props) {
       return;
     }
 
-    // One question at a time: answering it syncs again and brings up the next.
-    const conflict = res.results.find((r) => r.needs_user_choice && !r.ok);
-    if (conflict) {
+    if (res.results.some((r) => r.needs_user_choice && !r.ok)) {
       showModal(
         <ConflictModal
-          status={conflict}
-          peerName={conflict.peer_name || "the other device"}
+          results={res.results}
           localName={status.device_name}
-          onResolve={(choice) => void runSync(game, choice, conflict.peer_id)}
+          onResolve={(choice, chosen) => void runSync(game, choice, chosen)}
         />,
       );
     } else {
@@ -107,7 +104,7 @@ export function GamesSection({ status, toast, refreshToken }: Props) {
       toast("Sync failed", res.error);
       return;
     }
-    const { synced, conflicts, failures, skipped, offline } = res.summary;
+    const { synced, conflicts, failures, skipped, open, offline } = res.summary;
     const count = (list: { game_key: string }[]) => new Set(list.map((i) => i.game_key)).size;
     toast(
       "Sync finished",
@@ -115,6 +112,7 @@ export function GamesSection({ status, toast, refreshToken }: Props) {
         (conflicts.length ? `, ${count(conflicts)} need a choice` : "") +
         (failures.length ? `, ${count(failures)} failed` : "") +
         (skipped.length ? `, ${skipped.length} skipped` : "") +
+        (open.length ? `, ${count(open)} open` : "") +
         (offline.length ? `. Offline: ${offline.join(", ")}` : ""),
     );
     void loadStatuses();

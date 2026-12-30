@@ -49,6 +49,8 @@ export function describeState(state: SyncState): StateStyle {
       return { label: "Not on other device", color: "#7d8590" };
     case "unavailable":
       return { label: "No save folder found", color: "#7d8590" };
+    case "open":
+      return { label: "Game open", color: "#7d8590" };
     case "offline":
       return { label: "Offline", color: "#7d8590" };
     default:
@@ -59,7 +61,7 @@ export function describeState(state: SyncState): StateStyle {
 // What to show first when devices differ: whatever needs the user, then work to
 // do, then settled. A device without the game does not matter if others have it.
 const STATE_ORDER: SyncState[] = [
-  "conflict", "error", "upload", "local_only", "download", "remote_only",
+  "open", "conflict", "error", "upload", "local_only", "download", "remote_only",
   "in_sync", "unavailable", "empty", "remote_missing", "offline",
 ];
 
@@ -78,13 +80,13 @@ export function summarise(statuses: SyncStatus[]): (StateStyle & { reason: strin
   const has = (...states: SyncState[]) => statuses.some((s) => states.includes(s.state));
   const both = has("upload", "local_only") && has("download", "remote_only");
   const style =
-    both && first.state !== "conflict" && first.state !== "error"
+    both && first.state !== "open" && first.state !== "conflict" && first.state !== "error"
       ? { label: "Ready to sync", color: "#4a9ad4" }
       : statusStyle(first);
   return {
     ...style,
     reason:
-      statuses.length === 1
+      statuses.length === 1 || first.state === "open"
         ? first.reason
         : statuses.map((s) => `${s.peer_name}: ${statusStyle(s).label.toLowerCase()}`).join(" · "),
   };

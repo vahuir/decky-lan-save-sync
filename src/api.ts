@@ -53,7 +53,7 @@ export const getSyncStatus =
   );
 export const getAllSyncStatus =
   callable<[], Result<{ statuses: SyncStatus[] }>>("get_all_sync_status");
-/** Syncs with every device. A resolution answers the conflict with device_id. */
+/** Syncs with every device. A resolution keeps the version here, or device_id's. */
 export const syncGame = callable<
   [game_key: string, resolution: string, device_id: string],
   Result<{ results: SyncResult[] }>
@@ -65,6 +65,12 @@ export const getBackups =
   callable<[game_key: string], Result<{ backups: Backup[] }>>("get_backups");
 export const restoreBackup =
   callable<[game_key: string, backup_path: string], Result<{ written: number }>>("restore_backup");
+
+/** Replaces what the backend believes is open. */
+export const setRunningGames = callable<
+  [games: { name: string; steam_app_id: number }[]],
+  Result<{}>
+>("set_running_games");
 
 /** steam_app_id is 0 for a non-Steam shortcut. */
 export const onGameEvent = callable<

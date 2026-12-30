@@ -12,6 +12,7 @@ EP_INFO = f"{API_PREFIX}/info"
 EP_PAIR = f"{API_PREFIX}/pair"
 EP_UNPAIR = f"{API_PREFIX}/unpair"
 EP_GAMES = f"{API_PREFIX}/games"
+EP_RUNNING = "/api/v1/running"
 EP_MANIFEST = f"{API_PREFIX}/games/{{game_key}}/manifest"
 EP_ARCHIVE = f"{API_PREFIX}/games/{{game_key}}/archive"
 

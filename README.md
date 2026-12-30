@@ -137,13 +137,23 @@ Once paired, the plugin syncs a game's save when you close it and pulls the
 newest save before you launch it, mirroring Steam Cloud. You can also sync any
 game — or everything — by hand from either device.
 
+When a paired device appears on the network, both are brought up to date on their own.
+You only have to step in for conflicts. Turn off *Sync when a device connects* to keep it
+manual.
+
+Before moving anything, every device reports which games it has open and which version of
+each save it has. A game open on any of them waits until it is closed. The newest version
+then goes to all the others, and if the versions contradict each other nothing changes on
+any device until you choose. On Windows, a game counts as open while a program from its
+install folder is running.
+
 With more than two devices, pair each one with the others. Every sync covers all the
 paired devices that are on, and passes the newest save on to the rest. A device that is
 off catches up the next time one syncs with it.
 
-Both settings can be turned off if you would rather sync only on demand. To do that
-for a single game, turn off *Sync automatically* in its options on the handheld; it
-is still included when you sync by hand or use *Sync everything*. Turning off *Sync
+These settings can be turned off if you would rather sync only on demand. To do that
+for a single game, turn off *Sync automatically* in its options on the handheld, or
+*Auto* on the PC; it is still included when you sync by hand or use *Sync everything*. Turning off *Sync
 this game*, on either device, stops it from being synced at all.
 
 ## Safety

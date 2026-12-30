@@ -23,6 +23,7 @@ sys.path.insert(0, str(PLUGIN_DIR / "py_modules"))
 
 from savesync import protocol  # noqa: E402
 from savesync.archive import list_backups  # noqa: E402
+from savesync.autosync import AutoSync  # noqa: E402
 from savesync.client import SyncClient  # noqa: E402
 from savesync.discovery import DiscoveryService  # noqa: E402
 from savesync.gamedb import GameDB  # noqa: E402
@@ -84,6 +85,15 @@ class Plugin:
         self.client = SyncClient(self.store, self.provider, self.runtime_dir, logger=decky.logger.info)
         self.engine = SyncEngine(self.store, self.provider, self.client, logger=decky.logger.info)
         self.discovery: Optional[DiscoveryService] = None
+        self.auto = AutoSync(
+            self.store,
+            self.engine,
+            online=self._online,
+            peers=self._live_peers,
+            report=self._report_auto_sync,
+            logger=decky.logger.info,
+        )
+        self._reported_conflicts = set()
 
         port = await self.server.start(int(self.store.get_setting("port", DEFAULT_PORT)))
         if port != int(self.store.get_setting("port", DEFAULT_PORT)):
@@ -105,6 +115,8 @@ class Plugin:
 
     async def _unload(self):
         decky.logger.info("Local Saves Sync unloading")
+        if getattr(self, "auto", None):
+            await self.auto.stop()
         if getattr(self, "discovery", None):
             await self.discovery.stop()
         if getattr(self, "server", None):
@@ -138,11 +150,27 @@ class Plugin:
         except Exception:
             decky.logger.error("wiki sweep failed: %s", traceback.format_exc())
 
+    def _online(self):
+        return {peer.device_id for peer in self.discovery.peers()} if self.discovery else set()
+
+    async def _report_auto_sync(self, summary: Dict[str, Any]) -> None:
+        synced = summary["synced"]
+        names = ", ".join(sorted({outcome["peer_name"] for outcome in synced}))
+        games = {outcome["game_key"] for outcome in synced}
+        await decky.emit(EVT_SYNC, "automatic", names, str(len(games)))
+        for conflict in summary["conflicts"]:
+            # Once per conflict, not every time the device comes back.
+            seen = (conflict["game_key"], conflict["local_digest"], conflict["remote_digest"])
+            if seen not in self._reported_conflicts:
+                self._reported_conflicts.add(seen)
+                await decky.emit(EVT_CONFLICT, conflict["game_key"], conflict["app_name"])
+
     def _on_peers_changed(self):
+        self.auto.peers_changed()
         asyncio.create_task(decky.emit(EVT_PEERS))
 
     def _on_peer_paired(self, peer: Dict[str, Any]):
-        asyncio.create_task(decky.emit(EVT_PEERS))
+        self._on_peers_changed()
         asyncio.create_task(
             decky.emit(EVT_SYNC, "paired", peer.get("name", ""), "")
         )
@@ -313,7 +341,7 @@ class Plugin:
         """Pair with a device that is showing a code (the Windows app)."""
         try:
             peer = await self.client.pair(address, int(port), code)
-            asyncio.create_task(decky.emit(EVT_PEERS))
+            self._on_peers_changed()
             return {"ok": True, "peer": {k: v for k, v in peer.items() if k != "token"}}
         except (PeerUnavailable, ProtocolError) as exc:
             return self._error(exc)
@@ -357,10 +385,10 @@ class Plugin:
         return {"ok": True, **await self.engine.status_all(self._live_peers())}
 
     async def _announce(self, outcomes: List[Dict[str, Any]], game_key: str, app_name: str):
+        if any(o.get("needs_user_choice") and not o.get("ok") for o in outcomes):
+            await decky.emit(EVT_CONFLICT, game_key, app_name)
         for outcome in outcomes:
-            if outcome.get("needs_user_choice") and not outcome.get("ok"):
-                await decky.emit(EVT_CONFLICT, game_key, app_name)
-            elif outcome.get("action") in (
+            if outcome.get("action") in (
                 protocol.DIRECTION_UPLOAD,
                 protocol.DIRECTION_DOWNLOAD,
             ):
@@ -371,7 +399,7 @@ class Plugin:
     ) -> Dict[str, Any]:
         """Sync a game with every paired device.
 
-        ``resolution`` answers a conflict with ``device_id``.
+        ``resolution`` answers a conflict: keep the version here, or ``device_id``'s.
         """
         try:
             peers = self._live_peers()
@@ -398,6 +426,26 @@ class Plugin:
             decky.logger.error("sync_all failed: %s", traceback.format_exc())
             return self._error(exc)
 
+    async def _game_key_of(self, app_name: str, steam_app_id: int) -> str:
+        """The key of a game Steam mentions, or "" if Steam Cloud covers it."""
+        if not steam_app_id:
+            return slugify(app_name)
+        entry = await asyncio.to_thread(self.provider.get_steam_app, steam_app_id, False)
+        return entry.game_key if entry else ""
+
+    async def set_running_games(self, games: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The games Steam says are open right now.
+
+        Corrects what the start and stop events left: one missed stop would
+        otherwise keep that game from ever syncing.
+        """
+        keys = [
+            await self._game_key_of(str(game["name"]), int(game.get("steam_app_id") or 0))
+            for game in games
+        ]
+        self.store.running_games = set(filter(None, keys))
+        return {"ok": True}
+
     async def on_game_event(
         self, app_name: str, running: bool, steam_app_id: int = 0
     ) -> Dict[str, Any]:
@@ -408,6 +456,13 @@ class Plugin:
 
         Mirrors Steam Cloud: pull before you play, push when you are done.
         """
+        # Whatever the settings: other devices need to know what is open here.
+        opened = await self._game_key_of(app_name, steam_app_id)
+        if running and opened:
+            self.store.running_games.add(opened)
+        else:
+            self.store.running_games.discard(opened)
+
         setting = "auto_sync_on_game_launch" if running else "auto_sync_on_game_close"
         if not self.store.get_setting(setting, True):
             return {"ok": True, "skipped": "disabled"}
@@ -439,7 +494,9 @@ class Plugin:
             return {"ok": True, "skipped": "no save folder for this game"}
 
         # Devices that are simply not around right now come back as "offline".
-        results = await self.engine.sync_everywhere(self._live_peers(), game_key)
+        results = await self.engine.sync_everywhere(
+            self._live_peers(), game_key, automatic=True, launching=running
+        )
         await self._announce(results, game_key, entry.app_name)
         return {"ok": True, "game_key": game_key, "results": results}
 

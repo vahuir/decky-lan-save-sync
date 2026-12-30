@@ -1,12 +1,12 @@
 import { ConfirmModal, DialogButton, Focusable } from "@decky/ui";
 import { humanSize, relativeTime } from "../format";
-import type { SyncStatus } from "../types";
+import type { SyncResult } from "../types";
 
 interface Props {
-  status: SyncStatus;
-  peerName: string;
+  results: SyncResult[];
   localName: string;
-  onResolve: (choice: "local" | "remote") => void;
+  /** deviceId is whose version was chosen, or "" for the one here. */
+  onResolve: (choice: "local" | "remote", deviceId: string) => void;
   closeModal?: () => void;
 }
 
@@ -24,7 +24,7 @@ function Side({ title, subtitle, files, size, modified, isNewer, onPick }: SideP
   return (
     <div
       style={{
-        flex: 1,
+        flex: "1 1 180px",
         padding: "12px",
         borderRadius: "6px",
         background: "rgba(255,255,255,0.05)",
@@ -48,53 +48,61 @@ function Side({ title, subtitle, files, size, modified, isNewer, onPick }: SideP
 }
 
 /**
- * The Steam Cloud conflict dialog, rebuilt for local sync: show both saves side
- * by side, mark the newer one, and make the user pick. Nothing is written until
- * they do.
+ * The Steam Cloud conflict dialog, rebuilt for local sync: show the version on
+ * every device, mark the newest one, and make the user pick. Nothing is written
+ * on any of them until they do.
  */
-export function ConflictModal({
-  status,
-  peerName,
-  localName,
-  onResolve,
-  closeModal,
-}: Props) {
-  const choose = (choice: "local" | "remote") => {
-    onResolve(choice);
+export function ConflictModal({ results, localName, onResolve, closeModal }: Props) {
+  const rivals = results.filter((r) => r.needs_user_choice && !r.ok);
+  // Devices with the same version share a card.
+  const versions = new Map<string, SyncResult[]>();
+  for (const rival of rivals) {
+    const digest = rival.remote_digest ?? "";
+    versions.set(digest, [...(versions.get(digest) ?? []), rival]);
+  }
+  const [first] = rivals;
+  const latest = Math.max(first.local_newest ?? 0, ...rivals.map((r) => r.remote_newest ?? 0));
+
+  const choose = (choice: "local" | "remote", deviceId = "") => {
+    onResolve(choice, deviceId);
     closeModal?.();
   };
 
   return (
     <ConfirmModal
-      strTitle={`Save conflict: ${status.app_name ?? status.game_key}`}
+      strTitle={`Save conflict: ${first.app_name ?? first.game_key}`}
       strCancelButtonText="Decide later"
       bAlertDialog
       onCancel={() => closeModal?.()}
       closeModal={closeModal}
     >
       <div style={{ marginBottom: "12px", opacity: 0.85 }}>
-        Both devices changed this save since they last synced. Choose which one to
-        keep — the other is backed up first, so this can be undone.
+        These devices have different versions and none continues the others. Nothing has
+        been changed yet. The one you choose goes to every device; the rest are backed up
+        first, so this can be undone.
       </div>
-      <Focusable style={{ display: "flex", gap: "12px" }}>
+      <Focusable style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
         <Side
           title={localName}
           subtitle="This device"
-          files={status.local_files}
-          size={status.local_size}
-          modified={status.local_newest}
-          isNewer={status.newer_side === "local"}
+          files={first.local_files}
+          size={first.local_size}
+          modified={first.local_newest}
+          isNewer={first.local_newest === latest}
           onPick={() => choose("local")}
         />
-        <Side
-          title={peerName}
-          subtitle="Other device"
-          files={status.remote_files}
-          size={status.remote_size}
-          modified={status.remote_newest}
-          isNewer={status.newer_side === "remote"}
-          onPick={() => choose("remote")}
-        />
+        {[...versions.values()].map((group) => (
+          <Side
+            key={group[0].peer_id}
+            title={group.map((r) => r.peer_name).join(", ")}
+            subtitle="Other device"
+            files={group[0].remote_files}
+            size={group[0].remote_size}
+            modified={group[0].remote_newest}
+            isNewer={group[0].remote_newest === latest}
+            onPick={() => choose("remote", group[0].peer_id)}
+          />
+        ))}
       </Focusable>
     </ConfirmModal>
   );

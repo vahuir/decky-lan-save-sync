@@ -77,6 +77,24 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"])
         self.plugin.engine.sync_everywhere.assert_awaited_once()
 
+    async def test_open_games_are_tracked_whatever_the_settings(self):
+        self.plugin.store.set_setting("auto_sync_on_game_launch", False)
+        running = lambda: self.plugin.store.running_games  # noqa: E731
+        await self.plugin.on_game_event("Game", True, 10)
+        self.assertEqual(running(), {"game"})
+        await self.plugin.on_game_event("Game", False, 10)
+        self.assertEqual(running(), set())
+
+        await self.plugin.on_game_event("Missed Stop", True)
+        await self.plugin.set_running_games([{"name": "Other Game", "steam_app_id": 0}])
+        self.assertEqual(running(), {"other-game"})
+
+    async def test_launch_and_close_are_told_apart(self):
+        for running in (True, False):
+            await self.plugin.on_game_event("Game", running)
+            options = self.plugin.engine.sync_everywhere.await_args.kwargs
+            self.assertEqual(options, {"automatic": True, "launching": running})
+
     async def test_choice_survives_a_restart(self):
         await self.plugin.set_game_auto_sync("game", False)
         self.assertFalse(Store(self.state_path, "linux").game("game")["auto_sync"])

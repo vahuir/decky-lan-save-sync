@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import secrets
 import tempfile
@@ -26,6 +27,7 @@ from .archive import apply_archive, backup_directory, pack_directory
 from .manifest import Manifest, build_manifest
 from .pairing import PairingManager, generate_token
 from .state import DEFAULT_PORT
+from .state import SaveBusy
 from .version import PROTOCOL_VERSION, VERSION
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB ceiling on a single save
@@ -36,6 +38,28 @@ try:
     PEER_KEY = web.RequestKey("savesync_peer", dict)  # type: ignore[attr-defined]
 except AttributeError:  # pragma: no cover - older aiohttp
     PEER_KEY = "savesync_peer"  # type: ignore[assignment]
+
+
+def _exclusive(writing: bool):
+    """Run an archive handler while nothing else is changing that save."""
+
+    def wrap(handler):
+        @functools.wraps(handler)
+        async def guarded(self, request: web.Request) -> web.StreamResponse:
+            if request.match_info["game_key"] in self.store.running_games:
+                # Opened after the peer asked, or the peer is too old to ask.
+                return web.json_response(
+                    {"error": f"the game is open on {self.store.device_name}"}, status=409
+                )
+            try:
+                with self.store.transferring(request.match_info["game_key"], writing):
+                    return await handler(self, request)
+            except SaveBusy as exc:
+                return web.json_response({"error": str(exc)}, status=409)
+
+        return guarded
+
+    return wrap
 
 
 class SyncServer:
@@ -77,6 +101,7 @@ class SyncServer:
         app.router.add_post(protocol.EP_PAIR, self.handle_pair)
         app.router.add_post(protocol.EP_UNPAIR, self.handle_unpair)
         app.router.add_get(protocol.EP_GAMES, self.handle_games)
+        app.router.add_get(protocol.EP_RUNNING, self.handle_running)
         app.router.add_get("/api/v1/games/{game_key}/manifest", self.handle_manifest)
         app.router.add_get("/api/v1/games/{game_key}/archive", self.handle_archive_get)
         app.router.add_post("/api/v1/games/{game_key}/archive", self.handle_archive_post)
@@ -211,6 +236,10 @@ class SyncServer:
             }
         )
 
+    async def handle_running(self, request: web.Request) -> web.Response:
+        """The games open here, which nobody should sync until they close."""
+        return web.json_response({"running": sorted(self.store.running_games)})
+
     async def handle_manifest(self, request: web.Request) -> web.Response:
         game_key = request.match_info["game_key"]
         entry = await asyncio.to_thread(self.provider.get, game_key)
@@ -232,6 +261,9 @@ class SyncServer:
         # Also tells the peer that this version understands rules at all.
         payload["excludes"] = list(self.provider.rules_for(game_key))
         payload["held"] = self.store.held_versions(game_key)
+        # Whether to leave this game out of automatic syncs, and of any for now.
+        payload["auto_sync"] = entry.auto_sync
+        payload["running"] = game_key in self.store.running_games
         payload["agreed"] = self.store.last_sync_digest(game_key, request[PEER_KEY]["device_id"])
         return web.json_response(payload)
 
@@ -258,6 +290,7 @@ class SyncServer:
             ) from exc
         return sync_rules.combine(self.provider.rules_for(game_key), sent)
 
+    @_exclusive(writing=False)
     async def handle_archive_get(self, request: web.Request) -> web.StreamResponse:
         """Send this device's save folder to the peer."""
         game_key = request.match_info["game_key"]
@@ -307,6 +340,7 @@ class SyncServer:
             with contextlib.suppress(OSError):
                 bundle.unlink()
 
+    @_exclusive(writing=True)
     async def handle_archive_post(self, request: web.Request) -> web.Response:
         """Receive the peer's save folder and apply it here."""
         game_key = request.match_info["game_key"]

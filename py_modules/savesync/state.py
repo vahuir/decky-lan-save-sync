@@ -15,8 +15,9 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set
 
 DEFAULT_PORT = 42137
 
@@ -27,6 +28,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "port": DEFAULT_PORT,
     "auto_sync_on_game_close": True,
     "auto_sync_on_game_launch": True,
+    "auto_sync_on_connect": True,
     "discovery_enabled": True,
     "wiki_lookup_enabled": True,
     "steam_games_enabled": True,
@@ -44,6 +46,10 @@ def default_device_name() -> str:
     return hostname or "Unknown device"
 
 
+class SaveBusy(Exception):
+    """Another transfer is using this save."""
+
+
 class Store:
     """Thread-safe JSON-backed state."""
 
@@ -52,6 +58,10 @@ class Store:
         self.platform = platform_name
         self._lock = threading.RLock()
         self._data: Dict[str, Any] = {}
+        #: Games open on this device right now. Not saved.
+        self.running_games: Set[str] = set()
+        #: Saves being transferred: how many readers, or -1 while written.
+        self._transfers: Dict[str, int] = {}
         self.load()
 
     # -- persistence -------------------------------------------------------
@@ -204,6 +214,26 @@ class Store:
             if secrets.compare_digest(str(peer.get("token", "")), token):
                 return dict(peer)
         return None
+
+    @contextmanager
+    def transferring(self, game_key: str, writing: bool) -> Iterator[None]:
+        """Keep a save from being written while anything else is using it.
+
+        Refuses instead of waiting: two devices that sent each other the same
+        save at once would otherwise wait forever.
+        """
+        with self._lock:
+            users = self._transfers.get(game_key, 0)
+            if users < 0 or (writing and users):
+                raise SaveBusy(
+                    f"{game_key} is syncing with another device right now. Try again in a moment."
+                )
+            self._transfers[game_key] = -1 if writing else users + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._transfers[game_key] = 0 if writing else self._transfers[game_key] - 1
 
     # -- per-game state ----------------------------------------------------
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import time
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,6 +23,7 @@ from aiohttp import web
 
 from savesync import rules as sync_rules
 from savesync.archive import list_backups
+from savesync.autosync import AutoSync
 from savesync.client import SyncClient
 from savesync.discovery import DiscoveryService
 from savesync.gamedb import GameDB
@@ -35,10 +37,15 @@ from savesync.util import slugify
 from savesync.version import VERSION
 from savesync.wikidb import WikiCache
 
+from . import running
 from .paths_win import bundled, data_dir, log_file, runtime_dir, state_file
 
 UI_PORT = 42139
 LOG = logging.getLogger("savesync")
+
+# How often to look at which games are open, and for new ones to look for.
+WATCH_INTERVAL = 10
+FOLDERS_INTERVAL = 600
 
 
 def configure_logging(verbose: bool = False) -> None:
@@ -63,11 +70,24 @@ class SaveSyncApp:
         self.runtime = runtime_dir()
 
         self.server = SyncServer(
-            self.store, self.provider, self.pairing, self.runtime, logger=LOG.info
+            self.store, self.provider, self.pairing, self.runtime, logger=LOG.info,
+            on_peer_paired=lambda _peer: self._peers_changed(),
+            on_remote_change=lambda _game, _peer: self._saves_changed(),
         )
         self.client = SyncClient(self.store, self.provider, self.runtime, logger=LOG.info)
         self.engine = SyncEngine(self.store, self.provider, self.client, logger=LOG.info)
         self.discovery: Optional[DiscoveryService] = None
+        self.auto = AutoSync(
+            self.store,
+            self.engine,
+            online=self._online,
+            peers=self._live_peers,
+            report=self._auto_synced,
+            logger=LOG.info,
+        )
+        self._watcher: Optional[asyncio.Task] = None
+        #: Goes up when saves change without the page asking, so it reloads.
+        self.revision = 0
 
         self._ui_runner: Optional[web.AppRunner] = None
         self.ui_port = UI_PORT
@@ -78,6 +98,9 @@ class SaveSyncApp:
     async def start(self) -> None:
         LOG.info("Local Saves Sync (Windows) %s starting", VERSION)
         LOG.info("%d games in the save database", len(self.db))
+
+        # Before anything can sync: games may be open already.
+        self._watcher = asyncio.create_task(self._watch_games())
 
         port = await self.server.start(int(self.store.get_setting("port", DEFAULT_PORT)))
         if port != int(self.store.get_setting("port", DEFAULT_PORT)):
@@ -90,6 +113,7 @@ class SaveSyncApp:
                 platform="windows",
                 api_port=self.server.port,
                 version=VERSION,
+                on_change=self._peers_changed,
                 logger=LOG.info,
             )
             await self.discovery.start()
@@ -103,6 +127,54 @@ class SaveSyncApp:
         if self.store.get_setting("wiki_lookup_enabled", True):
             asyncio.create_task(self._wiki_sweep())
 
+    # -- syncing on its own ------------------------------------------------
+
+    def _online(self):
+        return {peer.device_id for peer in self.discovery.peers()} if self.discovery else set()
+
+    def _peers_changed(self) -> None:
+        self.auto.peers_changed()
+
+    def _saves_changed(self) -> None:
+        self.provider.invalidate()
+        self.revision += 1
+
+    async def _auto_synced(self, _summary: Dict[str, Any]) -> None:
+        self._saves_changed()
+
+    async def _watch_games(self) -> None:
+        """Track which games are open, and sync each one when it closes."""
+        folders: Dict[str, str] = {}
+        listed = 0.0
+        while True:
+            try:
+                if not listed or time.monotonic() - listed > FOLDERS_INTERVAL:
+                    games = await asyncio.to_thread(self.provider.list_games, False)
+                    folders = {game.game_key: game.install_dir for game in games}
+                    listed = time.monotonic()
+                programs = await asyncio.to_thread(running.program_paths)
+                now = running.running_games(folders, programs)
+                closed = self.store.running_games - now
+                if now != self.store.running_games:
+                    self.store.running_games = now
+                    self.revision += 1
+                for game_key in closed:
+                    await self._game_closed(game_key)
+            except Exception as exc:
+                LOG.warning("could not check which games are open: %s", exc)
+            await asyncio.sleep(WATCH_INTERVAL)
+
+    async def _game_closed(self, game_key: str) -> None:
+        if not self.store.get_setting("auto_sync_on_game_close", True):
+            return
+        entry = await asyncio.to_thread(self.provider.get, game_key, True)
+        online = self._online()
+        peers = [peer for peer in self._live_peers() if peer["device_id"] in online]
+        if entry and entry.enabled and entry.auto_sync and entry.is_resolved and peers:
+            LOG.info("%s closed, syncing it", game_key)
+            await self.engine.sync_everywhere(peers, game_key, automatic=True)
+            self._saves_changed()
+
     async def _wiki_sweep(self) -> None:
         try:
             resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
@@ -113,6 +185,9 @@ class SaveSyncApp:
 
     async def stop(self) -> None:
         LOG.info("shutting down")
+        await self.auto.stop()
+        if self._watcher:
+            self._watcher.cancel()
         if self.discovery:
             await self.discovery.stop()
         await self.server.stop()
@@ -147,6 +222,7 @@ class SaveSyncApp:
         app.router.add_post("/api/save-files", self._ui_save_files)
         app.router.add_post("/api/sync-rules", self._ui_sync_rules)
         app.router.add_post("/api/game-enabled", self._ui_game_enabled)
+        app.router.add_post("/api/game-auto-sync", self._ui_game_auto_sync)
         app.router.add_post("/api/quit", self._ui_quit)
 
         self._ui_runner = web.AppRunner(app, access_log=None)
@@ -226,6 +302,14 @@ class SaveSyncApp:
         self.provider.invalidate()
         return web.json_response({"ok": True, "enabled": enabled})
 
+    async def _ui_game_auto_sync(self, request: web.Request) -> web.Response:
+        """Leave one game out of automatic syncs, or back in."""
+        body = await self._json_body(request)
+        auto_sync = bool(body["auto_sync"])
+        self.store.set_game_auto_sync(str(body["game_key"]), auto_sync)
+        self.provider.invalidate()
+        return web.json_response({"ok": True, "auto_sync": auto_sync})
+
     async def _ui_manual_path(self, request: web.Request) -> web.Response:
         """Point a game at a folder; an empty path goes back to the detected one."""
         body = await self._json_body(request)
@@ -271,6 +355,7 @@ class SaveSyncApp:
         return web.json_response(
             {
                 "version": VERSION,
+                "revision": self.revision,
                 "device_id": self.store.device_id,
                 "device_name": self.store.device_name,
                 "platform": "windows",
@@ -302,6 +387,7 @@ class SaveSyncApp:
             peer = await self.client.pair(
                 str(body["address"]), int(body["port"]), str(body["code"])
             )
+            self._peers_changed()
             return web.json_response(
                 {"ok": True, "peer": {k: v for k, v in peer.items() if k != "token"}}
             )
@@ -324,7 +410,7 @@ class SaveSyncApp:
         return web.json_response(await self.engine.status_all(self._live_peers()))
 
     async def _ui_sync(self, request: web.Request) -> web.Response:
-        """Sync a game with every device; ``device_id`` is whose conflict is answered."""
+        """Sync a game with every device; ``device_id`` is whose version was chosen."""
         body = await request.json()
         peers = self._live_peers()
         if not peers:

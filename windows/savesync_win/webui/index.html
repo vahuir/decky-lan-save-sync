@@ -64,6 +64,9 @@
   .game .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
   .game .head .sub { word-break: normal; overflow-wrap: anywhere; }
   .game .side-actions { display: flex; align-items: center; gap: 10px; }
+  .auto { display: inline-flex; align-items: center; gap: 5px; font-size: 12px;
+          color: var(--muted); cursor: pointer; }
+  .auto input { margin: 0; accent-color: var(--accent); }
   .game .side-actions button:not(.link) { padding: 4px 14px; }
   .game .paths { grid-column: 2 / -1; }
   .game.off .title, .game.off .tag, .game.off code { opacity: .5; }
@@ -115,8 +118,9 @@
           padding: 2px 10px; border-radius: 999px; background: var(--panel-2);
           border: 1px solid var(--line); word-break: break-all; }
   .files input { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
-  .sides { display: flex; gap: 12px; margin: 16px 0; }
-  .side { flex: 1; padding: 14px; border-radius: var(--radius);
+  .sides { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+  .side .sub { word-break: normal; }
+  .side { flex: 1 1 150px; padding: 14px; border-radius: var(--radius);
           background: var(--panel-2); border: 2px solid transparent; }
   .side.newer { border-color: var(--ok); }
   .side h4 { margin: 0 0 2px; font-size: 14px; }
@@ -178,7 +182,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let STATE = { status: null, games: [], statuses: {}, online: null };
+let STATE = { status: null, games: [], statuses: {}, online: null, revision: 0 };
 // STATE.statuses: game key -> one status per device that answered.
 
 const api = {
@@ -224,6 +228,7 @@ const STATE_STYLE = {
   local_only:     ["Ready to upload",      "var(--accent)"],
   download:       ["Ready to download",    "var(--accent)"],
   remote_only:    ["Ready to download",    "var(--accent)"],
+  open:           ["Game open",            "var(--muted)"],
   conflict:       ["Conflict",             "var(--warn)"],
   empty:          ["No save data",         "var(--muted)"],
   remote_missing: ["Not on other device",  "var(--muted)"],
@@ -233,7 +238,7 @@ const STATE_STYLE = {
 
 // What to show first when devices differ: whatever needs the user, then work
 // to do, then settled. A device without the game does not matter if others have it.
-const STATE_ORDER = ["conflict", "error", "upload", "local_only", "download", "remote_only",
+const STATE_ORDER = ["open", "conflict", "error", "upload", "local_only", "download", "remote_only",
   "in_sync", "unavailable", "empty", "remote_missing"];
 
 function stateStyle(status) {
@@ -248,11 +253,11 @@ function summarise(statuses) {
   if (!first) return null;
   const has = (...states) => statuses.some((s) => states.includes(s.state));
   const both = has("upload", "local_only") && has("download", "remote_only");
-  const [label, color] = both && !["conflict", "error"].includes(first.state)
+  const [label, color] = both && !["open", "conflict", "error"].includes(first.state)
     ? ["Ready to sync", "var(--accent)"] : stateStyle(first);
   return {
     label, color,
-    reason: statuses.length === 1 ? first.reason
+    reason: statuses.length === 1 || first.state === "open" ? first.reason
       : statuses.map((s) => `${s.peer_name}: ${stateStyle(s)[0].toLowerCase()}`).join(" · "),
   };
 }
@@ -379,6 +384,8 @@ function renderGames() {
       </div>
       <div class="side-actions">
         ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
+        ${g.enabled ? `<label class="auto" title="Sync this game automatically">
+          <input type="checkbox" data-auto="${g.game_key}" ${g.auto_sync ? "checked" : ""}>Auto</label>` : ""}
         <button data-sync="${g.game_key}" ${anyPeer && g.enabled ? "" : "disabled"}>Sync</button>
       </div>
       ${renderPaths(g, statuses)}
@@ -412,6 +419,7 @@ function renderSettings() {
   $("settings").innerHTML =
     check("auto_sync_on_game_close", "Sync when a game closes", "Uploads your save as soon as you quit.") +
     check("auto_sync_on_game_launch", "Sync when a game launches", "Pulls the newest save before you play.") +
+    check("auto_sync_on_connect", "Sync when a device connects", "Brings both up to date as soon as they see each other. Conflicts still wait for you.") +
     check("discovery_enabled", "Discoverable on this network", "Lets your handheld find this PC.") +
     check("steam_games_enabled", "Include Steam games without Steam Cloud", "Also syncs installed Steam games that have no cloud saves of their own.") +
     check("delete_extraneous", "Mirror deletions", "Remove local files that no longer exist on the other device.") +
@@ -438,6 +446,11 @@ async function loadStatus() {
     .map((d) => d.device_id).sort().join();
   if (online !== STATE.online) {
     STATE.online = online;
+    await loadSyncStatus();
+  }
+  if (STATE.status.revision !== STATE.revision) {
+    STATE.revision = STATE.status.revision;
+    await loadGames(false);
     await loadSyncStatus();
   }
 }
@@ -509,30 +522,41 @@ function promptPair(device) {
   };
 }
 
-function promptConflict(game, status) {
-  const local = `<div class="side ${status.newer_side === "local" ? "newer" : ""}">
-      <h4>${escapeHtml(STATE.status.device_name)}</h4>
-      <div class="sub">This PC</div>
-      <div class="sub" style="margin-top:8px">Modified ${relTime(status.local_newest)}<br>
-        ${status.local_files} files · ${humanSize(status.local_size)}</div>
-      <div class="actions"><button data-keep="local">Use this save</button></div>
-    </div>`;
-  const remote = `<div class="side ${status.newer_side === "remote" ? "newer" : ""}">
-      <h4>${escapeHtml(status.peer_name || "Other device")}</h4>
-      <div class="sub">Other device</div>
-      <div class="sub" style="margin-top:8px">Modified ${relTime(status.remote_newest)}<br>
-        ${status.remote_files} files · ${humanSize(status.remote_size)}</div>
-      <div class="actions"><button data-keep="remote">Use this save</button></div>
-    </div>`;
+/** Ask which version wins, showing the one on every device. */
+function promptConflict(game, results) {
+  const rivals = results.filter((r) => r.needs_user_choice && !r.ok);
+  const sides = [{
+    names: [STATE.status.device_name], where: "This PC", keep: "local", peer: "",
+    newest: rivals[0].local_newest, files: rivals[0].local_files, size: rivals[0].local_size,
+  }];
+  const byVersion = {};
+  for (const r of rivals) {
+    // Devices with the same version share a card.
+    if (byVersion[r.remote_digest]) { byVersion[r.remote_digest].names.push(r.peer_name); continue; }
+    sides.push(byVersion[r.remote_digest] = {
+      names: [r.peer_name], where: "Other device", keep: "remote", peer: r.peer_id,
+      newest: r.remote_newest, files: r.remote_files, size: r.remote_size,
+    });
+  }
+  const latest = Math.max(...sides.map((s) => s.newest || 0));
+  const cards = sides.map((s, i) => `<div class="side ${s.newest === latest ? "newer" : ""}">
+      <h4>${escapeHtml(s.names.join(", "))}</h4>
+      <div class="sub">${s.where}${s.newest === latest ? " · most recent" : ""}</div>
+      <div class="sub" style="margin-top:8px">Modified ${relTime(s.newest)}<br>
+        ${s.files} files · ${humanSize(s.size)}</div>
+      <div class="actions"><button data-side="${i}">Use this save</button></div>
+    </div>`).join("");
   const dlg = showDialog(`
     <h3>Save conflict: ${escapeHtml(game.app_name)}</h3>
-    <div class="sub">Both devices changed this save since they last synced. Choose which
-      one to keep — the other is backed up first, so this can be undone.</div>
-    <div class="sides">${local}${remote}</div>
+    <div class="sub">These devices have different versions and none continues the others.
+      Nothing has been changed yet. The one you choose goes to every device; the rest are
+      backed up first, so this can be undone.</div>
+    <div class="sides">${cards}</div>
     <div class="actions"><button id="conflict-later">Decide later</button></div>`);
   $("conflict-later").onclick = () => dlg.close();
-  dlg.querySelectorAll("[data-keep]").forEach((btn) => {
-    btn.onclick = async () => { dlg.close(); await syncGame(game.game_key, btn.dataset.keep, status.peer_id); };
+  dlg.querySelectorAll("[data-side]").forEach((btn) => {
+    const side = sides[btn.dataset.side];
+    btn.onclick = async () => { dlg.close(); await syncGame(game.game_key, side.keep, side.peer); };
   });
 }
 
@@ -672,7 +696,7 @@ async function promptFiles(game) {
 
 // ---------- actions ----------
 
-/** Sync a game with every device; a resolution answers the conflict with one of them. */
+/** Sync a game with every device; a resolution says whose version wins. */
 async function syncGame(gameKey, resolution, deviceId) {
   const game = STATE.games.find((g) => g.game_key === gameKey);
   toast(`Syncing ${game.app_name}…`);
@@ -680,9 +704,7 @@ async function syncGame(gameKey, resolution, deviceId) {
     game_key: gameKey, resolution: resolution || "", device_id: deviceId || "",
   });
   if (!res.ok) { toast(res.error); return; }
-  // One question at a time: answering it syncs again and brings up the next.
-  const conflict = res.results.find((r) => r.needs_user_choice && !r.ok);
-  if (conflict) promptConflict(game, conflict);
+  if (res.results.some((r) => r.needs_user_choice && !r.ok)) promptConflict(game, res.results);
   else toast(`${game.app_name}: ${describeResults(res.results)}`);
   await loadSyncStatus();
 }
@@ -715,11 +737,12 @@ async function syncAll() {
   toast("Syncing everything…");
   const res = await api.post("/api/sync-all");
   if (!res.ok) { toast(res.error); return; }
-  const { synced, conflicts, failures, offline } = res.summary;
+  const { synced, conflicts, failures, open, offline } = res.summary;
   const games = (list) => new Set(list.map((item) => item.game_key)).size;
   toast(`${games(synced)} synced`
     + (conflicts.length ? `, ${games(conflicts)} need a choice` : "")
     + (failures.length ? `, ${games(failures)} failed` : "")
+    + (open.length ? `, ${games(open)} open` : "")
     + (offline.length ? `. Offline: ${offline.join(", ")}` : ""));
   await loadSyncStatus();
 }
@@ -752,6 +775,15 @@ document.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("change", async (event) => {
+  const autoKey = event.target.dataset?.auto;
+  if (autoKey) {
+    const autoSync = event.target.checked;
+    await api.post("/api/game-auto-sync", { game_key: autoKey, auto_sync: autoSync });
+    await loadGames(false);
+    toast(autoSync ? "This game will sync automatically."
+      : "This game will only sync when you ask.");
+    return;
+  }
   const gameKey = event.target.dataset?.enable;
   if (gameKey) {
     const enabled = event.target.checked;

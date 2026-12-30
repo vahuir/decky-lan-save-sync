@@ -37,6 +37,14 @@ export function SettingsSection({ status, onChanged }: Props) {
       </PanelSectionRow>
       <PanelSectionRow>
         <ToggleField
+          label="Sync when a device connects"
+          description="Brings both up to date as soon as they see each other. Conflicts still wait for you."
+          checked={settings.auto_sync_on_connect}
+          onChange={(value) => update({ auto_sync_on_connect: value })}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ToggleField
           label="Discoverable on this network"
           description="Lets your PC find this device automatically."
           checked={settings.discovery_enabled}
