@@ -109,6 +109,14 @@ a manual tap would otherwise interleave writes. Note the `refresh` flag: `list_g
 re-parses shortcuts and re-runs the heuristic for every game, so batch callers sweep once and pass
 `refresh=False` per game.
 
+### Several devices
+
+`sync_everywhere` and `sync_all` visit every reachable peer, then return to the ones
+visited before a download. Ancestors are kept per peer, so versions that travelled
+through a third device would look like conflicts; `SyncEngine._settle` clears those up
+with the version history in `state.py` (`held`). It may only ever turn a conflict into a
+one-way sync when one side provably had the other's version.
+
 ### Leaving files out of a sync
 
 `rules.py` holds the per-game rules (stored as `excludes` in `state.json`). A sync applies the

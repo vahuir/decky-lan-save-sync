@@ -167,6 +167,7 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
         <PanelSectionRow>
           <ToggleField
             label="Sync this game"
+            description="Turn off to never sync it, whichever device starts."
             checked={enabled}
             onChange={toggle}
             disabled={busy}

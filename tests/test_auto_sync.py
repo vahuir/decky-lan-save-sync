@@ -16,8 +16,11 @@ _decky = types.ModuleType("decky")
 _decky.logger = mock.Mock()
 _decky.emit = mock.AsyncMock()
 
-with mock.patch.dict(sys.modules, {"decky": _decky}):
-    import main  # noqa: E402
+# Not mock.patch.dict: undoing it would also unload every savesync module that
+# main imports, and later test modules would get second copies of them.
+sys.modules["decky"] = _decky
+import main  # noqa: E402
+del sys.modules["decky"]
 
 from savesync.provider import GameEntry  # noqa: E402
 from savesync.state import Store  # noqa: E402
@@ -33,7 +36,9 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.store.add_peer("pc", "PC", "token", address="127.0.0.1")
         self.plugin.discovery = None
         self.plugin.engine = mock.Mock()
-        self.plugin.engine.sync_game = mock.AsyncMock(return_value={"action": "none", "ok": True})
+        self.plugin.engine.sync_everywhere = mock.AsyncMock(
+            return_value=[{"action": "none", "ok": True, "peer_name": "PC"}]
+        )
 
         def entry(*_args):
             return GameEntry(
@@ -49,7 +54,14 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_syncs_by_default(self):
         await self.plugin.on_game_event("Game", False)
-        self.plugin.engine.sync_game.assert_awaited_once()
+        self.plugin.engine.sync_everywhere.assert_awaited_once()
+
+    async def test_every_paired_device_takes_part(self):
+        self.plugin.store.add_peer("laptop", "Laptop", "token2")
+        for sync in (self.plugin.on_game_event("Game", False), self.plugin.sync_game("game")):
+            await sync
+            peers = self.plugin.engine.sync_everywhere.await_args.args[0]
+            self.assertEqual({peer["device_id"] for peer in peers}, {"pc", "laptop"})
 
     async def test_opted_out_game_is_skipped_on_launch_and_close(self):
         await self.plugin.set_game_auto_sync("game", False)
@@ -57,13 +69,13 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
             for steam_app_id in (0, 10):
                 result = await self.plugin.on_game_event("Game", running, steam_app_id)
                 self.assertIn("skipped", result)
-        self.plugin.engine.sync_game.assert_not_awaited()
+        self.plugin.engine.sync_everywhere.assert_not_awaited()
 
     async def test_opted_out_game_still_syncs_by_hand(self):
         await self.plugin.set_game_auto_sync("game", False)
-        result = await self.plugin.sync_game("pc", "game")
+        result = await self.plugin.sync_game("game")
         self.assertTrue(result["ok"])
-        self.plugin.engine.sync_game.assert_awaited_once()
+        self.plugin.engine.sync_everywhere.assert_awaited_once()
 
     async def test_choice_survives_a_restart(self):
         await self.plugin.set_game_auto_sync("game", False)
@@ -74,7 +86,7 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.provider.get_steam_app.return_value = None
         result = await self.plugin.on_game_event("Game", False, 20)
         self.assertIn("skipped", result)
-        self.plugin.engine.sync_game.assert_not_awaited()
+        self.plugin.engine.sync_everywhere.assert_not_awaited()
 
 
 if __name__ == "__main__":

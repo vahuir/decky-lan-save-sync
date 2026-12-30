@@ -8,27 +8,31 @@ import {
 } from "@decky/ui";
 import { useCallback, useEffect, useState } from "react";
 import { getAllSyncStatus, getGames, syncAll, syncGame } from "../api";
-import { describeState, humanSize, relativeTime } from "../format";
+import { describeResults, humanSize, relativeTime, summarise } from "../format";
 import type { Game, Status, SyncStatus } from "../types";
 import { ConflictModal } from "./ConflictModal";
 import { GameDetailModal } from "./GameDetailModal";
 
 interface Props {
   status: Status;
-  activePeerId: string;
   toast: (title: string, body: string) => void;
   refreshToken: number;
 }
 
-export function GamesSection({ status, activePeerId, toast, refreshToken }: Props) {
+export function GamesSection({ status, toast, refreshToken }: Props) {
   const [games, setGames] = useState<Game[]>([]);
-  const [statuses, setStatuses] = useState<Record<string, SyncStatus>>({});
+  const [statuses, setStatuses] = useState<Record<string, SyncStatus[]>>({});
   const [loading, setLoading] = useState(true);
   const [comparing, setComparing] = useState(false);
   const [busyGame, setBusyGame] = useState("");
 
-  const peer = status.peers.find((p) => p.device_id === activePeerId);
-  const peerOnline = status.discovered.some((d) => d.device_id === activePeerId);
+  const hasPeers = status.peers.length > 0;
+  // A string, so that polling does not trigger a comparison unless it changes.
+  const online = status.discovered
+    .filter((d) => d.is_paired)
+    .map((d) => d.device_id)
+    .sort()
+    .join();
 
   const loadGames = useCallback(async (refresh: boolean) => {
     setLoading(true);
@@ -39,21 +43,21 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
   }, [toast]);
 
   const loadStatuses = useCallback(async () => {
-    if (!activePeerId || !peerOnline) {
+    if (!online) {
       setStatuses({});
       return;
     }
     setComparing(true);
-    const res = await getAllSyncStatus(activePeerId);
+    const res = await getAllSyncStatus();
     setComparing(false);
     if (!res.ok) {
       setStatuses({});
       return;
     }
-    const next: Record<string, SyncStatus> = {};
-    for (const entry of res.statuses) next[entry.game_key] = entry;
+    const next: Record<string, SyncStatus[]> = {};
+    for (const entry of res.statuses) (next[entry.game_key] ??= []).push(entry);
     setStatuses(next);
-  }, [activePeerId, peerOnline]);
+  }, [online]);
 
   useEffect(() => {
     void loadGames(false);
@@ -63,13 +67,14 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
     void loadStatuses();
   }, [loadStatuses, refreshToken]);
 
-  const runSync = async (game: Game, resolution = "") => {
-    if (!activePeerId) {
-      toast("No device selected", "Pick a paired device first.");
+  /** Syncs with every device; a resolution answers the conflict with one of them. */
+  const runSync = async (game: Game, resolution = "", deviceId = "") => {
+    if (!hasPeers) {
+      toast("No paired devices", "Pair a device first.");
       return;
     }
     setBusyGame(game.game_key);
-    const res = await syncGame(activePeerId, game.game_key, resolution);
+    const res = await syncGame(game.game_key, resolution, deviceId);
     setBusyGame("");
 
     if (!res.ok) {
@@ -77,52 +82,40 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
       return;
     }
 
-    const result = res.result;
-    if (result.needs_user_choice && !result.ok) {
+    // One question at a time: answering it syncs again and brings up the next.
+    const conflict = res.results.find((r) => r.needs_user_choice && !r.ok);
+    if (conflict) {
       showModal(
         <ConflictModal
-          status={result}
-          peerName={peer?.name ?? "the other device"}
+          status={conflict}
+          peerName={conflict.peer_name || "the other device"}
           localName={status.device_name}
-          onResolve={(choice) => void runSync(game, choice)}
+          onResolve={(choice) => void runSync(game, choice, conflict.peer_id)}
         />,
       );
-      return;
-    }
-
-    if (result.action === "none") {
-      // "Nothing to do" and "nothing found anywhere" are very different
-      // outcomes; reporting both as success hides a broken save path.
-      if (result.state === "empty") {
-        toast(game.app_name, "No save data found on either device.");
-      } else if (result.state === "unavailable" || result.state === "remote_missing") {
-        toast(game.app_name, result.reason);
-      } else {
-        toast(game.app_name, "Already up to date.");
-      }
     } else {
-      const verb = result.action === "upload" ? "Uploaded" : "Downloaded";
-      toast(game.app_name, `${verb} ${result.result?.written ?? 0} file(s).`);
+      toast(game.app_name, describeResults(res.results));
     }
     void loadStatuses();
   };
 
   const runSyncAll = async () => {
-    if (!activePeerId) return;
     setComparing(true);
-    const res = await syncAll(activePeerId);
+    const res = await syncAll();
     setComparing(false);
     if (!res.ok) {
       toast("Sync failed", res.error);
       return;
     }
-    const { synced, conflicts, failures, skipped } = res.summary;
+    const { synced, conflicts, failures, skipped, offline } = res.summary;
+    const count = (list: { game_key: string }[]) => new Set(list.map((i) => i.game_key)).size;
     toast(
       "Sync finished",
-      `${synced.length} synced` +
-        (conflicts.length ? `, ${conflicts.length} need a choice` : "") +
-        (failures.length ? `, ${failures.length} failed` : "") +
-        (skipped?.length ? `, ${skipped.length} skipped` : ""),
+      `${count(synced)} synced` +
+        (conflicts.length ? `, ${count(conflicts)} need a choice` : "") +
+        (failures.length ? `, ${count(failures)} failed` : "") +
+        (skipped.length ? `, ${skipped.length} skipped` : "") +
+        (offline.length ? `. Offline: ${offline.join(", ")}` : ""),
     );
     void loadStatuses();
   };
@@ -157,26 +150,30 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
           </PanelSectionRow>
         )}
 
-        {activePeerId && !peerOnline && (
+        {hasPeers && !online && (
           <PanelSectionRow>
             <div style={{ fontSize: "0.8em", opacity: 0.7 }}>
-              {peer?.name ?? "That device"} is offline. Saves will sync when it is back
-              on the network.
+              None of your devices is online. Saves will sync when one is back on the
+              network.
             </div>
           </PanelSectionRow>
         )}
 
         {resolved.map((game) => {
-          const entry = statuses[game.game_key];
-          const style = entry ? describeState(entry.state) : null;
+          const summary = summarise(statuses[game.game_key] ?? []);
+          const style = !game.enabled
+            ? { label: "Off", color: "#8b97a8" }
+            : summary;
           const busy = busyGame === game.game_key;
           return (
             <PanelSectionRow key={game.game_key}>
               <Field
                 label={game.app_name}
                 description={
-                  entry
-                    ? entry.reason
+                  !game.enabled
+                    ? "Sync is turned off for this game."
+                    : summary
+                    ? summary.reason
                     : `${game.file_count} file${game.file_count === 1 ? "" : "s"} · ` +
                       `${humanSize(game.total_size)} · changed ${relativeTime(game.newest_mtime)}`
                 }
@@ -209,10 +206,10 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
           <PanelSectionRow>
             <ButtonItem
               layout="below"
-              disabled={!activePeerId || !peerOnline || comparing}
+              disabled={!online || comparing}
               onClick={runSyncAll}
             >
-              {peerOnline && peer ? `Sync everything with ${peer.name}` : "Sync everything"}
+              Sync everything
             </ButtonItem>
           </PanelSectionRow>
         )}

@@ -40,9 +40,6 @@
     border-bottom: 1px solid var(--line);
   }
   .row:last-child { border-bottom: none; }
-  .row.clickable { cursor: pointer; }
-  .row.clickable:hover { background: var(--panel-2); }
-  .row.selected { background: var(--panel-2); box-shadow: inset 3px 0 0 var(--accent); }
   .grow { flex: 1; min-width: 0; }
   .title { font-weight: 500; }
   .sub { font-size: 12px; color: var(--muted); word-break: break-all; }
@@ -58,22 +55,38 @@
   button.primary:hover:not(:disabled) { background: #5aa8e0; }
   button.danger { color: var(--err); }
   .pill { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel-2); }
+  /* A game: switch, name and actions on one line, details underneath. */
+  .game { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 2px 12px;
+          align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  .game:last-child { border-bottom: none; }
+  .game > input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  /* A long explanation wraps below the name rather than being cut. */
+  .game .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+  .game .head .sub { word-break: normal; overflow-wrap: anywhere; }
+  .game .side-actions { display: flex; align-items: center; gap: 10px; }
+  .game .side-actions button:not(.link) { padding: 4px 14px; }
+  .game .paths { grid-column: 2 / -1; }
+  .game.off .title, .game.off .tag, .game.off code { opacity: .5; }
   /* Both save locations, so it is obvious which folders a sync actually
      touches -- a redirected Proton prefix is otherwise invisible. */
-  .paths { margin-top: 8px; display: grid; gap: 4px; }
+  .paths { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .pathrow { display: flex; align-items: baseline; gap: 8px; font-size: 12px; }
-  .pathrow .tag {
-    flex: none; min-width: 74px; color: var(--muted); font-size: 11px;
-    text-transform: uppercase; letter-spacing: .04em;
-  }
+  .pathrow .tag { flex: none; width: 84px; color: var(--muted);
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Always the whole path: long ones wrap, at a separator when possible.
+     One click selects all of it, ready to copy. */
   .pathrow code {
     font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
-    font-size: 11.5px; color: var(--text); background: var(--panel-2);
-    border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px;
-    word-break: break-all; min-width: 0;
+    font-size: 11.5px; color: var(--text); min-width: 0;
+    background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 6px; overflow-wrap: anywhere; user-select: all; cursor: text;
   }
   .pathrow code.missing { color: var(--warn); border-color: #4a3f28; }
-  .pathrow .note { color: var(--muted); font-size: 11px; }
+  .pathrow .note { flex: none; color: var(--muted); font-size: 11px; }
+  button.link { flex: none; background: none; border: none; padding: 0;
+                color: var(--accent); font-size: 12px; }
+  .pathrow .links { flex: none; display: flex; gap: 14px; margin-left: auto; padding-left: 8px; }
+  button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
   .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
   dialog {
@@ -93,9 +106,15 @@
     border-radius: 6px; padding: 9px 12px; color: var(--text); width: 100%;
   }
   .files { max-height: 300px; overflow-y: auto; margin-top: 12px; }
-  .files .row { padding: 8px 12px; gap: 10px; }
+  .files .row { padding: 5px 12px; gap: 10px; }
+  .files label { display: flex; align-items: baseline; gap: 10px; }
+  .files .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .files label .sub { flex: none; word-break: normal; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; font-size: 12px;
+          padding: 2px 10px; border-radius: 999px; background: var(--panel-2);
+          border: 1px solid var(--line); word-break: break-all; }
   .files input { width: 16px; height: 16px; accent-color: var(--accent); flex: none; }
-  .files label { cursor: pointer; }
   .sides { display: flex; gap: 12px; margin: 16px 0; }
   .side { flex: 1; padding: 14px; border-radius: var(--radius);
           background: var(--panel-2); border: 2px solid transparent; }
@@ -159,7 +178,8 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let STATE = { status: null, games: [], statuses: {}, activePeer: "" };
+let STATE = { status: null, games: [], statuses: {}, online: null };
+// STATE.statuses: game key -> one status per device that answered.
 
 const api = {
   async get(path) { const r = await fetch(path); return r.json(); },
@@ -211,6 +231,32 @@ const STATE_STYLE = {
   error:          ["Error",                "var(--err)"],
 };
 
+// What to show first when devices differ: whatever needs the user, then work
+// to do, then settled. A device without the game does not matter if others have it.
+const STATE_ORDER = ["conflict", "error", "upload", "local_only", "download", "remote_only",
+  "in_sync", "unavailable", "empty", "remote_missing"];
+
+function stateStyle(status) {
+  return status.remote_disabled ? ["Off on other device", "var(--muted)"]
+    : STATE_STYLE[status.state] || STATE_STYLE.error;
+}
+
+/** One label and explanation for a game, from its status with each device. */
+function summarise(statuses) {
+  const rank = (s) => { const i = STATE_ORDER.indexOf(s.state); return i < 0 ? 1 : i; };
+  const first = [...statuses].sort((a, b) => rank(a) - rank(b))[0];
+  if (!first) return null;
+  const has = (...states) => statuses.some((s) => states.includes(s.state));
+  const both = has("upload", "local_only") && has("download", "remote_only");
+  const [label, color] = both && !["conflict", "error"].includes(first.state)
+    ? ["Ready to sync", "var(--accent)"] : stateStyle(first);
+  return {
+    label, color,
+    reason: statuses.length === 1 ? first.reason
+      : statuses.map((s) => `${s.peer_name}: ${stateStyle(s)[0].toLowerCase()}`).join(" · "),
+  };
+}
+
 function escapeHtml(text) {
   return String(text ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -235,8 +281,7 @@ function renderPeers() {
   box.innerHTML = s.peers.map((peer) => {
     const live = s.discovered.find((d) => d.device_id === peer.device_id);
     const online = Boolean(live);
-    const selected = peer.device_id === STATE.activePeer;
-    return `<div class="row clickable ${selected ? "selected" : ""}" data-peer="${peer.device_id}">
+    return `<div class="row">
       <span class="dot ${online ? "" : "off"}"></span>
       <div class="grow">
         <div class="title">${escapeHtml(peer.name)}</div>
@@ -263,33 +308,40 @@ function renderDiscovered() {
     </div>`).join("");
 }
 
-/** The two folders a sync moves data between, this PC first. */
-function renderPathPair(game, status, peer) {
+/** The folders a sync moves data between, this PC first. */
+function renderPaths(game, statuses) {
   const rows = [];
   const line = (tag, path, opts = {}) => {
     if (!path) return "";
     const missing = opts.missing ? " missing" : "";
     const note = opts.note ? ` <span class="note">${escapeHtml(opts.note)}</span>` : "";
-    return `<div class="pathrow"><span class="tag">${escapeHtml(tag)}</span>
-      <code class="${missing.trim()}">${escapeHtml(path)}</code>${note}</div>`;
+    return `<div class="pathrow"><span class="tag" title="${escapeHtml(tag)}">${escapeHtml(tag)}</span>
+      <code class="${missing.trim()}">${escapeHtml(path).replace(/[\\/]/g, "$&<wbr>")}</code>${note}${opts.links || ""}</div>`;
   };
 
   rows.push(line("This PC", game.save_path, {
     missing: !game.exists,
     note: game.exists ? "" : "folder does not exist yet",
+    links: `<span class="links">
+      ${game.exists ? `<button class="link" data-files="${game.game_key}">Choose files…</button>` : ""}
+      <button class="link" data-folder="${game.game_key}">Change folder…</button></span>`,
   }));
 
-  if (status && status.remote_save_path) {
-    // A prefix reached through custom launch options is worth calling out:
-    // it is the difference between syncing the save and syncing an empty
-    // folder Steam created at the default location.
-    const custom = status.remote_prefix_source === "launch_options";
-    rows.push(line(peer ? peer.name : "Other device", status.remote_save_path, {
-      note: custom ? "custom Proton prefix" : "",
-    }));
-  } else if (status && status.state === "remote_missing") {
-    rows.push(`<div class="pathrow"><span class="tag">${escapeHtml(peer ? peer.name : "Other device")}</span>
-      <span class="note">not in that device's game list</span></div>`);
+  for (const status of statuses) {
+    if (status.remote_save_path) {
+      // A prefix reached through custom launch options is worth calling out:
+      // it is the difference between syncing the save and syncing an empty
+      // folder Steam created at the default location.
+      const custom = status.remote_prefix_source === "launch_options";
+      rows.push(line(status.peer_name || "Other device", status.remote_save_path, {
+        note: custom ? "custom Proton prefix" : "",
+      }));
+    } else if (status.state === "remote_missing") {
+      const name = escapeHtml(status.peer_name || "Other device");
+      rows.push(`<div class="pathrow"><span class="tag" title="${name}">${name}</span>
+        <span class="note">${status.remote_disabled ? "sync is turned off there"
+          : "not in that device's game list"}</span></div>`);
+    }
   }
 
   const body = rows.filter(Boolean).join("");
@@ -309,34 +361,43 @@ function renderGames() {
     return;
   }
 
-  const peer = STATE.status.peers.find((p) => p.device_id === STATE.activePeer);
+  const anyPeer = STATE.status.peers.length > 0;
 
   const rows = resolved.map((g) => {
-    const st = STATE.statuses[g.game_key];
-    const [label, color] = st ? (STATE_STYLE[st.state] || STATE_STYLE.error) : ["", ""];
-    return `<div class="row">
-      <div class="grow">
-        <div class="title">${escapeHtml(g.app_name)}</div>
-        <div class="sub">${st ? escapeHtml(st.reason)
-          : `${g.file_count} files · ${humanSize(g.total_size)} · changed ${relTime(g.newest_mtime)}`}</div>
-        ${renderPathPair(g, st, peer)}
+    const statuses = STATE.statuses[g.game_key] || [];
+    const sum = summarise(statuses);
+    const [label, color] = !g.enabled ? ["Off", "var(--muted)"]
+      : sum ? [sum.label, sum.color] : ["", ""];
+    const detail = !g.enabled ? "Not synced" : sum ? sum.reason
+      : `${g.file_count} files · ${humanSize(g.total_size)} · changed ${relTime(g.newest_mtime)}`;
+    return `<div class="game ${g.enabled ? "" : "off"}">
+      <input type="checkbox" data-enable="${g.game_key}" ${g.enabled ? "checked" : ""}
+        title="Sync this game" aria-label="Sync ${escapeHtml(g.app_name)}">
+      <div class="head">
+        <span class="title">${escapeHtml(g.app_name)}</span>
+        <span class="sub">${escapeHtml(detail)}</span>
       </div>
-      ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
-      <button data-folder="${g.game_key}">Folder…</button>
-      ${g.exists ? `<button data-files="${g.game_key}">Files…</button>` : ""}
-      <button data-sync="${g.game_key}" ${STATE.activePeer ? "" : "disabled"}>Sync</button>
+      <div class="side-actions">
+        ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
+        <button data-sync="${g.game_key}" ${anyPeer && g.enabled ? "" : "disabled"}>Sync</button>
+      </div>
+      ${renderPaths(g, statuses)}
     </div>`;
   });
 
-  const extra = unresolved.map((g) => `
-    <div class="row">
-      <div class="grow">
-        <div class="title">${escapeHtml(g.app_name)}</div>
-        <div class="sub">${escapeHtml(g.unresolved_reason || "No save folder found for this game.")}</div>
+  const extra = unresolved.map((g) => {
+    const why = g.unresolved_reason || "No save folder found for this game.";
+    return `<div class="game">
+      <span></span>
+      <div class="head">
+        <span class="title">${escapeHtml(g.app_name)}</span>
+        <span class="sub">${escapeHtml(why)}</span>
       </div>
-      <span class="pill" style="color:var(--muted)">Skipped</span>
-      <button data-folder="${g.game_key}">Folder…</button>
-    </div>`);
+      <div class="side-actions">
+        <button class="link" data-folder="${g.game_key}">Choose folder…</button>
+      </div>
+    </div>`;
+  });
 
   box.innerHTML = rows.concat(extra).join("");
 }
@@ -371,12 +432,14 @@ function render() {
 
 async function loadStatus() {
   STATE.status = await api.get("/api/status");
-  if (!STATE.activePeer || !STATE.status.peers.some((p) => p.device_id === STATE.activePeer)) {
-    const online = STATE.status.peers.find((p) =>
-      STATE.status.discovered.some((d) => d.device_id === p.device_id));
-    STATE.activePeer = (online || STATE.status.peers[0] || {}).device_id || "";
-  }
   render();
+  // Compare again when a device appears or leaves, but not on every poll.
+  const online = STATE.status.discovered.filter((d) => d.is_paired)
+    .map((d) => d.device_id).sort().join();
+  if (online !== STATE.online) {
+    STATE.online = online;
+    await loadSyncStatus();
+  }
 }
 
 async function loadGames(refresh) {
@@ -386,10 +449,9 @@ async function loadGames(refresh) {
 }
 
 async function loadSyncStatus() {
-  if (!STATE.activePeer) { STATE.statuses = {}; render(); return; }
-  const res = await api.get("/api/sync-status?device_id=" + encodeURIComponent(STATE.activePeer));
+  const res = STATE.status.peers.length ? await api.get("/api/sync-status") : { statuses: [] };
   STATE.statuses = {};
-  if (res.ok) for (const s of res.statuses) STATE.statuses[s.game_key] = s;
+  for (const s of res.statuses) (STATE.statuses[s.game_key] ??= []).push(s);
   render();
 }
 
@@ -457,7 +519,7 @@ function promptConflict(game, status) {
     </div>`;
   const remote = `<div class="side ${status.newer_side === "remote" ? "newer" : ""}">
       <h4>${escapeHtml(status.peer_name || "Other device")}</h4>
-      <div class="sub">Handheld</div>
+      <div class="sub">Other device</div>
       <div class="sub" style="margin-top:8px">Modified ${relTime(status.remote_newest)}<br>
         ${status.remote_files} files · ${humanSize(status.remote_size)}</div>
       <div class="actions"><button data-keep="remote">Use this save</button></div>
@@ -470,7 +532,7 @@ function promptConflict(game, status) {
     <div class="actions"><button id="conflict-later">Decide later</button></div>`);
   $("conflict-later").onclick = () => dlg.close();
   dlg.querySelectorAll("[data-keep]").forEach((btn) => {
-    btn.onclick = async () => { dlg.close(); await syncGame(game.game_key, btn.dataset.keep); };
+    btn.onclick = async () => { dlg.close(); await syncGame(game.game_key, btn.dataset.keep, status.peer_id); };
   });
 }
 
@@ -508,7 +570,8 @@ const SETTINGS_PATTERNS = ["*.ini", "*.cfg", "*.conf"];
 /** Choose which files and folders of a save take part in a sync. */
 async function promptFiles(game) {
   // Known only while the other device is online and has been compared.
-  const peerRules = STATE.statuses[game.game_key]?.peer_rules || [];
+  const peerRules = [...new Set(
+    (STATE.statuses[game.game_key] || []).flatMap((s) => s.peer_rules || []))];
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   let listing = { folder: "", items: [], rules: [] };
   let error = "";
@@ -553,18 +616,17 @@ async function promptFiles(game) {
         <input type="checkbox" id="file-${index}" data-own="${escapeHtml(own)}"
           ${left ? "" : "checked"} ${inherited || item.peer_rule ? "disabled" : ""}>
         <label class="grow" for="file-${index}">
-          <div class="title">${escapeHtml(item.name)}${item.is_folder ? "/" : ""}</div>
-          <div class="sub">${escapeHtml(size + why)}</div></label>
-        ${item.is_folder && !left ? `<button data-open="${escapeHtml(item.path)}">Open</button>` : ""}
+          <span class="title">${escapeHtml(item.name)}${item.is_folder ? "/" : ""}</span>
+          <span class="sub">${escapeHtml(size + why)}</span></label>
+        ${item.is_folder && !left ? `<button class="link" data-open="${escapeHtml(item.path)}">Open</button>` : ""}
       </div>`;
     }).join("");
     const settings = SETTINGS_PATTERNS.every((p) => listing.rules.some((r) => same(r, p)));
-    const chips = listing.rules.map((rule) => `<div class="row">
-        <code class="grow">${escapeHtml(rule)}</code>
-        <button data-remove="${escapeHtml(rule)}">Remove</button></div>`).join("")
-      + peerRules.map((rule) => `<div class="row">
-        <code class="grow">${escapeHtml(rule)}</code>
-        <span class="sub">set on the other device</span></div>`).join("");
+    const chips = listing.rules.map((rule) => `<span class="chip">${escapeHtml(rule)}
+        <button class="link" data-remove="${escapeHtml(rule)}"
+          aria-label="Remove ${escapeHtml(rule)}" title="Remove">✕</button></span>`).join("")
+      + peerRules.map((rule) => `<span class="chip" title="Set on the other device">${escapeHtml(rule)}
+        <span class="sub">other device</span></span>`).join("");
 
     body.innerHTML = `
       ${error ? `<div class="sub" style="color:var(--err);margin-top:8px">${escapeHtml(error)}</div>` : ""}
@@ -579,7 +641,7 @@ async function promptFiles(game) {
       <div style="display:flex;gap:8px">
         <input type="text" id="files-pattern" placeholder="Leave out files matching, e.g. *.log or Shaders/">
         <button id="files-add">Add</button></div>
-      ${chips ? `<div class="card files" style="max-height:150px">${chips}</div>` : ""}`;
+      ${chips ? `<div class="chips"><span class="sub">Left out:</span>${chips}</div>` : ""}`;
 
     body.querySelectorAll("[data-own]").forEach((box) => {
       box.onchange = () => save(box.checked
@@ -610,40 +672,55 @@ async function promptFiles(game) {
 
 // ---------- actions ----------
 
-async function syncGame(gameKey, resolution) {
+/** Sync a game with every device; a resolution answers the conflict with one of them. */
+async function syncGame(gameKey, resolution, deviceId) {
   const game = STATE.games.find((g) => g.game_key === gameKey);
-  if (!STATE.activePeer) { toast("Select a paired device first."); return; }
   toast(`Syncing ${game.app_name}…`);
   const res = await api.post("/api/sync", {
-    device_id: STATE.activePeer, game_key: gameKey, resolution: resolution || "",
+    game_key: gameKey, resolution: resolution || "", device_id: deviceId || "",
   });
   if (!res.ok) { toast(res.error); return; }
-  const result = res.result;
-  if (result.needs_user_choice && !result.ok) { promptConflict(game, result); return; }
-  if (result.action === "none") {
-    // "Nothing to do" and "nothing found anywhere" look identical from here
-    // unless we say which one happened.
-    if (result.state === "empty") {
-      toast(`No save data found for ${game.app_name} on either device.`);
-    } else if (result.state === "unavailable" || result.state === "remote_missing") {
-      toast(`${game.app_name}: ${result.reason}`);
-    } else {
-      toast(`${game.app_name} is already up to date.`);
-    }
-  }
-  else toast(`${result.action === "upload" ? "Uploaded" : "Downloaded"} ${game.app_name}.`);
+  // One question at a time: answering it syncs again and brings up the next.
+  const conflict = res.results.find((r) => r.needs_user_choice && !r.ok);
+  if (conflict) promptConflict(game, conflict);
+  else toast(`${game.app_name}: ${describeResults(res.results)}`);
   await loadSyncStatus();
 }
 
+function describeResults(results) {
+  const names = (list) => list.map((r) => r.peer_name).join(", ");
+  const by = (test) => results.filter(test);
+  const up = by((r) => r.action === "upload");
+  const down = by((r) => r.action === "download");
+  const failed = by((r) => r.state === "error");
+  const offline = by((r) => r.state === "offline");
+  const parts = [];
+  if (down.length) parts.push(`downloaded from ${names(down)}`);
+  if (up.length) parts.push(`uploaded to ${names(up)}`);
+  for (const r of failed) parts.push(`failed with ${r.peer_name} (${r.reason})`);
+  if (!parts.length) {
+    // "Nothing to do" and "nothing found anywhere" look identical from here
+    // unless we say which one happened.
+    const settled = by((r) => r.state === "in_sync");
+    const other = by((r) => r.state !== "offline" && r.state !== "in_sync")[0];
+    if (settled.length) parts.push(`already up to date on ${names(settled)}`);
+    else if (other) parts.push(other.state === "empty" ? "no save data found on any device" : other.reason);
+  }
+  if (offline.length) parts.push(`${names(offline)} offline`);
+  return parts.join("; ");
+}
+
 async function syncAll() {
-  if (!STATE.activePeer) { toast("Pair a device first."); return; }
+  if (!STATE.status.peers.length) { toast("Pair a device first."); return; }
   toast("Syncing everything…");
-  const res = await api.post("/api/sync-all", { device_id: STATE.activePeer });
+  const res = await api.post("/api/sync-all");
   if (!res.ok) { toast(res.error); return; }
-  const { synced, conflicts, failures } = res.summary;
-  toast(`${synced.length} synced`
-    + (conflicts.length ? `, ${conflicts.length} need a choice` : "")
-    + (failures.length ? `, ${failures.length} failed` : ""));
+  const { synced, conflicts, failures, offline } = res.summary;
+  const games = (list) => new Set(list.map((item) => item.game_key)).size;
+  toast(`${games(synced)} synced`
+    + (conflicts.length ? `, ${games(conflicts)} need a choice` : "")
+    + (failures.length ? `, ${games(failures)} failed` : "")
+    + (offline.length ? `. Offline: ${offline.join(", ")}` : ""));
   await loadSyncStatus();
 }
 
@@ -651,13 +728,6 @@ async function syncAll() {
 
 document.addEventListener("click", async (event) => {
   const target = event.target;
-  const peerRow = target.closest("[data-peer]");
-  if (peerRow && !target.dataset.unpair) {
-    STATE.activePeer = peerRow.dataset.peer;
-    render();
-    await loadSyncStatus();
-    return;
-  }
   if (target.dataset.unpair) {
     event.stopPropagation();
     await api.post("/api/unpair", { device_id: target.dataset.unpair });
@@ -682,6 +752,16 @@ document.addEventListener("click", async (event) => {
 });
 
 document.addEventListener("change", async (event) => {
+  const gameKey = event.target.dataset?.enable;
+  if (gameKey) {
+    const enabled = event.target.checked;
+    await api.post("/api/game-enabled", { game_key: gameKey, enabled });
+    delete STATE.statuses[gameKey];
+    await loadGames(false);
+    toast(enabled ? "Sync turned on for this game." : "This game will not be synced.");
+    await loadSyncStatus();
+    return;
+  }
   const key = event.target.dataset?.setting;
   if (!key) return;
   await api.post("/api/settings", { [key]: event.target.checked });
@@ -707,9 +787,9 @@ document.addEventListener("click", (event) => {
 });
 
 (async function init() {
-  await loadStatus();
+  STATE.status = await api.get("/api/status");
   await loadGames(false);
-  await loadSyncStatus();
+  await loadStatus();  // Also compares, as no device was known to be online.
   setInterval(loadStatus, 5000);
 })();
 </script>

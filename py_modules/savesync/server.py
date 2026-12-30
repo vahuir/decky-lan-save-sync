@@ -218,6 +218,8 @@ class SyncServer:
             return web.json_response(
                 {"error": "game not found on this device", "game_key": game_key}, status=404
             )
+        if not entry.enabled:
+            return self._turned_off(game_key)
         manifest = await asyncio.to_thread(self.provider.manifest, game_key)
         payload = manifest.to_dict()
         payload["game_key"] = game_key
@@ -229,7 +231,21 @@ class SyncServer:
         payload["platform"] = self.store.platform
         # Also tells the peer that this version understands rules at all.
         payload["excludes"] = list(self.provider.rules_for(game_key))
+        payload["held"] = self.store.held_versions(game_key)
+        payload["agreed"] = self.store.last_sync_digest(game_key, request[PEER_KEY]["device_id"])
         return web.json_response(payload)
+
+    @staticmethod
+    def _turned_off(game_key: str) -> web.Response:
+        # A 404 so that older peers, which ignore the flag, skip the game too.
+        return web.json_response(
+            {
+                "error": "sync is turned off for this game on that device",
+                "game_key": game_key,
+                "disabled": True,
+            },
+            status=404,
+        )
 
     def _rules_for(self, request: web.Request, game_key: str) -> sync_rules.Rules:
         """Our rules plus the ones the peer sent along."""
@@ -248,6 +264,8 @@ class SyncServer:
         entry = await asyncio.to_thread(self.provider.get, game_key)
         if entry is None or not entry.save_path:
             return web.json_response({"error": "game not found"}, status=404)
+        if not entry.enabled:
+            return self._turned_off(game_key)
 
         rules = self._rules_for(request, game_key)
         staging = self.work_dir / "outgoing"
@@ -261,6 +279,8 @@ class SyncServer:
                 bundle,
                 rules=rules,
             )
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
+            self.store.note_held(game_key, manifest.digest)
             size = bundle.stat().st_size
             self._log(f"sending {game_key} ({size} bytes)")
 
@@ -294,6 +314,8 @@ class SyncServer:
         entry = await asyncio.to_thread(self.provider.get, game_key)
         if entry is None or not entry.save_path:
             return web.json_response({"error": "game not found"}, status=404)
+        if not entry.enabled:
+            return self._turned_off(game_key)
 
         rules = self._rules_for(request, game_key)
         incoming = self.work_dir / "incoming"
@@ -309,6 +331,7 @@ class SyncServer:
                     received += len(chunk)
                     handle.write(chunk)
 
+            replaced = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
             backup_root = self.work_dir / "backups"
             backup_path = await asyncio.to_thread(
                 backup_directory,
@@ -330,6 +353,8 @@ class SyncServer:
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
             manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
+            if not replaced.is_empty:
+                self.store.note_held(game_key, replaced.digest)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],

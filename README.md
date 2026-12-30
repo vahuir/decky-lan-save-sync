@@ -87,11 +87,11 @@ Nothing fetched is redistributed — the cache lives on your device, and
 ## Choosing the folder and the files
 
 A game's options on the handheld let you **choose the save folder** when the
-detected one is missing or wrong. On the PC, use *Folder…* next to the game. A
+detected one is missing or wrong. On the PC, use *Change folder…* next to the game. A
 folder shared by many games, such as your home folder or all of `AppData`, is
 refused.
 
-**Choose what to sync** (*Files…* on the PC) goes further and leaves out single files, whole folders, or
+**Choose what to sync** (*Choose files…* on the PC) goes further and leaves out single files, whole folders, or
 names such as `*.ini` — handy to keep different graphics settings on each device.
 What you leave out stays as it is on both: it is not compared, sent, overwritten or
 deleted. The rules of both devices are added together, so setting them on
@@ -137,9 +137,14 @@ Once paired, the plugin syncs a game's save when you close it and pulls the
 newest save before you launch it, mirroring Steam Cloud. You can also sync any
 game — or everything — by hand from either device.
 
+With more than two devices, pair each one with the others. Every sync covers all the
+paired devices that are on, and passes the newest save on to the rest. A device that is
+off catches up the next time one syncs with it.
+
 Both settings can be turned off if you would rather sync only on demand. To do that
 for a single game, turn off *Sync automatically* in its options on the handheld; it
-is still included when you sync by hand or use *Sync everything*.
+is still included when you sync by hand or use *Sync everything*. Turning off *Sync
+this game*, on either device, stops it from being synced at all.
 
 ## Safety
 

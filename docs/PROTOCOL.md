@@ -59,6 +59,9 @@ Tokens are per-peer, so unpairing one device does not affect the others.
 `{key}` is the slugified game name — the same shortcut or Steam game name on both
 devices produces the same key, which is how the two sides match a game up.
 
+A game whose user turned sync off on the serving device answers `404` with
+`"disabled": true` on the manifest and archive endpoints, so neither side can sync it.
+
 ## Manifests
 
 ```json
@@ -74,6 +77,16 @@ devices produces the same key, which is how the two sides match a game up.
 `digest` hashes the sorted `(relative path, sha256)` pairs. It deliberately
 excludes mtimes: transferring a save changes timestamps on the receiving side,
 and that must not read as a modification on the next comparison.
+
+## More than two devices
+
+The manifest response also carries `held`, digests of the versions the serving device
+has had, oldest first, and `agreed`, the one it last agreed on with the requester (or
+null). Two devices can reach the same version through a third without comparing it,
+which would later look like both had changed. If one side's current digest is among the
+versions the other has had since their last agreement, that side is merely behind and
+the sync goes one way. If neither or both are, it is a conflict. Versions before 0.5.0
+send neither field, which counts as no history.
 
 ## Leaving files out
 

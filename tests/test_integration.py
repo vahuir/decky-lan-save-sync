@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 
@@ -329,7 +330,7 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.pc.write_save("dead-cells", "user.dat", "pc side")
         self.deck.write_save("dead-cells", "user.dat", "deck side")
 
-        summary = await self.pc.engine.sync_all(peer)
+        summary = await self.pc.engine.sync_all([peer])
 
         synced_keys = {s["game_key"] for s in summary["synced"]}
         conflict_keys = {c["game_key"] for c in summary["conflicts"]}
@@ -366,7 +367,7 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.pc.write_save("balatro", "save.jkr", "pc")
         peer = self.pc.peer_record(self.deck)
 
-        summary = await self.pc.engine.sync_all(peer)
+        summary = await self.pc.engine.sync_all([peer])
 
         skipped = {item["game_key"] for item in summary["skipped"]}
         self.assertIn("dead-cells", skipped)
@@ -385,7 +386,7 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.pc.write_save("dead-cells", "s.dat", "y")
 
         self.pc.provider.sweeps = 0
-        statuses = await self.pc.engine.status_all(peer)
+        statuses = (await self.pc.engine.status_all([peer]))["statuses"]
 
         self.assertEqual(len(statuses), len(self.GAMES))
         self.assertLessEqual(
@@ -402,7 +403,7 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.pc.write_save("dead-cells", "s.dat", "y")
 
         self.pc.provider.sweeps = 0
-        await self.pc.engine.sync_all(peer)
+        await self.pc.engine.sync_all([peer])
 
         self.assertLessEqual(
             self.pc.provider.sweeps,
@@ -487,12 +488,223 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 400)
         self._assert_settings_untouched()
 
+    async def test_game_turned_off_on_either_device_never_syncs(self):
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        self.pc.write_save("balatro", "save.jkr", "pc")
+        self.deck.write_save("balatro", "save.jkr", "deck")
+        for device, state in ((self.pc, "unavailable"), (self.deck, "remote_missing")):
+            with self.subTest(device.store.device_name):
+                device.store.set_game_enabled("balatro", False)
+                for resolution in (None, "local", "remote"):
+                    result = await self.pc.engine.sync_game(peer, "balatro", resolution)
+                    self.assertEqual((result["ok"], result["state"]), (False, state))
+                    self.assertIn("turned off", result["reason"])
+                device.store.set_game_enabled("balatro", True)
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "pc")
+        self.assertEqual(self.deck.read_save("balatro", "save.jkr"), "deck")
+
+    async def test_archives_of_a_game_turned_off_are_refused(self):
+        """Covers a peer that skips the manifest, or turning it off mid-sync."""
+        await self._pair()
+        peer = self.pc.peer_record(self.deck)
+        self.pc.write_save("balatro", "save.jkr", "pc")
+        self.deck.write_save("balatro", "save.jkr", "deck")
+        self.deck.store.set_game_enabled("balatro", False)
+        for transfer in (self.pc.client.upload, self.pc.client.download):
+            with self.assertRaises(protocol.ProtocolError):
+                await transfer(peer, "balatro")
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "pc")
+        self.assertEqual(self.deck.read_save("balatro", "save.jkr"), "deck")
+
     async def test_unpair_removes_access(self):
         await self._pair()
         peer = self.pc.peer_record(self.deck)
         self.assertTrue(await self.pc.client.unpair(peer))
         self.assertEqual(self.pc.store.peers, {})
         self.assertEqual(self.deck.store.peers, {})
+
+
+
+class SeveralDevicesTests(unittest.IsolatedAsyncioTestCase):
+    """Three devices, all paired with each other."""
+
+    GAMES = {"balatro": "Balatro", "dead-cells": "Dead Cells"}
+
+    async def asyncSetUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="savesync-many-")
+        self.deck, self.pc, self.laptop = self.devices = [
+            Device(Path(self._tmp) / name, name, "linux", self.GAMES)
+            for name in ("deck", "pc", "laptop")
+        ]
+        for device in self.devices:
+            await device.start()
+        for one, other in ((0, 1), (0, 2), (1, 2)):
+            code = self.devices[other].pairing.start().code
+            await self.devices[one].client.pair("127.0.0.1", self.devices[other].port, code)
+
+    async def asyncTearDown(self):
+        for device in self.devices:
+            await device.stop()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def write(self, device, content, game="balatro"):
+        device.write_save(game, "save.jkr", content)
+
+    async def sync(self, device, *others, **options):
+        """Sync from a device, by default with both others; states by name."""
+        others = others or [d for d in self.devices if d is not device]
+        results = await device.engine.sync_everywhere(
+            [device.peer_record(other) for other in others], "balatro", **options
+        )
+        return {r["peer_name"]: r["action"] if r["ok"] else r["state"] for r in results}
+
+    def assertSaves(self, *expected):
+        self.assertEqual([d.read_save("balatro", "save.jkr") for d in self.devices], list(expected))
+
+    async def start_in_step(self):
+        self.write(self.deck, "v1")
+        await self.sync(self.deck)
+        await self.sync(self.pc, self.laptop)
+        self.assertSaves("v1", "v1", "v1")
+
+    async def test_every_device_gets_the_save(self):
+        self.write(self.deck, "v1")
+        self.assertEqual(await self.sync(self.deck), {"pc": "upload", "laptop": "upload"})
+        self.assertSaves("v1", "v1", "v1")
+
+    async def test_a_newer_save_reaches_the_devices_already_visited(self):
+        for source, others in (
+            (self.laptop, (self.pc, self.laptop)),
+            (self.laptop, (self.laptop, self.pc)),
+        ):
+            with self.subTest([d.store.device_name for d in others]):
+                await self.start_in_step()
+                self.write(source, "v2")
+                result = await self.sync(self.deck, *others)
+                self.assertEqual(result, {"pc": "upload", "laptop": "download"})
+                self.assertSaves("v2", "v2", "v2")
+
+    async def test_no_false_conflict_when_the_peer_is_behind(self):
+        await self.start_in_step()
+        self.write(self.deck, "v2")
+        await self.sync(self.deck)
+        # The PC and the laptop both have v2, but never compared it.
+        self.write(self.pc, "v3")
+        self.assertEqual(await self.sync(self.pc, self.laptop), {"laptop": "upload"})
+        self.assertEqual(self.laptop.read_save("balatro", "save.jkr"), "v3")
+
+    async def test_no_false_conflict_when_we_are_behind(self):
+        await self.start_in_step()
+        self.write(self.deck, "v2")
+        await self.sync(self.deck)
+        self.write(self.pc, "v3")
+        self.assertEqual(await self.sync(self.laptop, self.pc), {"pc": "download"})
+        self.assertEqual(self.laptop.read_save("balatro", "save.jkr"), "v3")
+
+    async def test_no_false_conflict_after_others_downloaded_from_us(self):
+        await self.start_in_step()
+        self.write(self.deck, "v2")
+        await self.sync(self.pc, self.deck)
+        await self.sync(self.laptop, self.deck)
+        self.write(self.deck, "v3")
+        self.assertEqual(await self.sync(self.deck), {"pc": "upload", "laptop": "upload"})
+        self.write(self.pc, "v4")
+        self.assertEqual(await self.sync(self.laptop, self.pc), {"pc": "download"})
+
+    async def test_no_false_conflict_whoever_starts(self):
+        """Only the starting device records an agreement when nothing moves."""
+        for starter, other in ((self.pc, self.laptop), (self.laptop, self.pc)):
+            for player in (self.pc, self.laptop):
+                with self.subTest(starter=starter.store.device_name, player=player.store.device_name):
+                    await self.start_in_step()
+                    self.write(self.deck, "v2")
+                    await self.sync(self.deck)
+                    self.write(player, "v3")
+                    expected = "upload" if player is starter else "download"
+                    result = await self.sync(starter, other)
+                    self.assertEqual(result, {other.store.device_name: expected})
+                    # Start over from a clean, agreed state.
+                    for device in self.devices:
+                        self.write(device, "v1")
+                        for game in device.store.all_games().values():
+                            game["last_sync"], game["held"] = {}, []
+
+    async def test_real_conflicts_still_ask(self):
+        await self.start_in_step()
+        self.write(self.deck, "v2")
+        await self.sync(self.deck)
+        self.write(self.pc, "pc plays")
+        self.write(self.laptop, "laptop plays")
+        self.assertEqual(await self.sync(self.pc, self.laptop), {"laptop": "conflict"})
+        self.assertEqual(await self.sync(self.laptop, self.pc), {"pc": "conflict"})
+        self.assertSaves("v2", "pc plays", "laptop plays")
+
+    async def test_going_back_to_an_old_save_is_not_undone(self):
+        await self.start_in_step()
+        self.write(self.deck, "v2")
+        await self.sync(self.deck)
+        await self.sync(self.pc, self.laptop)
+        self.write(self.pc, "v1")  # A backup, restored by hand.
+        self.write(self.laptop, "v3")
+        self.assertEqual(await self.sync(self.pc, self.laptop), {"laptop": "conflict"})
+        self.assertEqual(await self.sync(self.laptop, self.pc), {"pc": "conflict"})
+
+    async def test_one_answer_settles_a_conflict_everywhere(self):
+        for choice, winner in (("local", "deck plays"), ("remote", "pc plays")):
+            with self.subTest(choice):
+                await self.start_in_step()
+                self.write(self.pc, "pc plays")
+                await self.sync(self.pc, self.laptop)
+                self.write(self.deck, "deck plays")
+                self.assertEqual(
+                    await self.sync(self.deck), {"pc": "conflict", "laptop": "conflict"}
+                )
+                result = await self.sync(
+                    self.deck, resolution=choice, resolution_peer=self.pc.store.device_id
+                )
+                self.assertNotIn("conflict", result.values())
+                self.assertSaves(winner, winner, winner)
+                for device in self.devices:
+                    self.write(device, "v1")
+
+    async def test_a_failed_answer_is_asked_again(self):
+        await self.start_in_step()
+        self.write(self.pc, "pc plays")
+        self.write(self.deck, "deck plays")
+        peer = self.deck.peer_record(self.pc)
+        with mock.patch.object(
+            self.deck.client, "download", side_effect=protocol.PeerUnavailable("gone")
+        ):
+            await self.sync(self.deck, self.pc, resolution="remote",
+                            resolution_peer=peer["device_id"])
+        self.assertEqual(await self.sync(self.deck, self.pc), {"pc": "conflict"})
+
+    async def test_a_device_that_is_off_does_not_stop_the_rest(self):
+        self.write(self.deck, "v1")
+        self.write(self.deck, "v1", "dead-cells")
+        peers = [self.deck.peer_record(d) for d in (self.pc, self.laptop)]
+        await self.pc.stop()
+        self.assertEqual(await self.sync(self.deck), {"laptop": "upload", "pc": "offline"})
+
+        summary = await self.deck.engine.sync_all(peers)
+        self.assertEqual(summary["offline"], ["pc"])
+        self.assertEqual([s["game_key"] for s in summary["synced"]], ["dead-cells"])
+        self.assertEqual(summary["failures"], [])
+
+        status = await self.deck.engine.status_all(peers)
+        self.assertEqual(status["offline"], [self.pc.store.device_id])
+        self.assertEqual({s["peer_name"] for s in status["statuses"]}, {"laptop"})
+
+    async def test_sync_all_covers_every_device(self):
+        self.write(self.deck, "v1")
+        self.write(self.laptop, "x", "dead-cells")
+        peers = [self.deck.peer_record(d) for d in (self.pc, self.laptop)]
+        summary = await self.deck.engine.sync_all(peers)
+        self.assertEqual((summary["conflicts"], summary["failures"]), ([], []))
+        self.assertSaves("v1", "v1", "v1")
+        for device in self.devices:
+            self.assertEqual(device.read_save("dead-cells", "save.jkr"), "x")
 
 
 if __name__ == "__main__":

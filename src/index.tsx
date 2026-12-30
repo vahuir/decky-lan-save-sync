@@ -20,23 +20,11 @@ function toast(title: string, body: string) {
 
 function Content() {
   const [status, setStatus] = useState<Status | null>(null);
-  const [activePeerId, setActivePeerId] = useState("");
   const [refreshToken, setRefreshToken] = useState(0);
 
   const refresh = useCallback(async () => {
     try {
-      const next = await getStatus();
-      setStatus(next);
-      // Default to the first paired device so the panel is useful immediately.
-      setActivePeerId((current) => {
-        if (current && next.peers.some((peer) => peer.device_id === current)) {
-          return current;
-        }
-        const online = next.peers.find((peer) =>
-          next.discovered.some((d) => d.device_id === peer.device_id),
-        );
-        return online?.device_id ?? next.peers[0]?.device_id ?? "";
-      });
+      setStatus(await getStatus());
     } catch (error) {
       console.error("[savesync] failed to read status", error);
     }
@@ -74,14 +62,11 @@ function Content() {
     <>
       <DeviceSection
         status={status}
-        activePeerId={activePeerId}
-        onSelectPeer={setActivePeerId}
         onChanged={bump}
         toast={toast}
       />
       <GamesSection
         status={status}
-        activePeerId={activePeerId}
         toast={toast}
         refreshToken={refreshToken}
       />

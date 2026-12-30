@@ -36,6 +36,7 @@ class FileChoiceTests(unittest.IsolatedAsyncioTestCase):
         app = web.Application()
         app.router.add_post("/api/save-files", self.app._ui_save_files)
         app.router.add_post("/api/sync-rules", self.app._ui_sync_rules)
+        app.router.add_post("/api/game-enabled", self.app._ui_game_enabled)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
 
@@ -55,6 +56,12 @@ class FileChoiceTests(unittest.IsolatedAsyncioTestCase):
             [("Config", "Config/", ""), ("slot.sav", "", "*.sav")],
         )
         self.assertEqual(set(self.app.provider.manifest("game").files), {"slot.sav"})
+
+    async def test_turning_a_game_off(self):
+        await self.post("/api/game-enabled", enabled=False)
+        self.assertFalse(self.app.store.game("game")["enabled"])
+        await self.post("/api/game-enabled", enabled=True)
+        self.assertTrue(self.app.store.game("game")["enabled"])
 
     async def test_bad_input_is_reported(self):
         for path, body in (

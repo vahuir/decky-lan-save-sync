@@ -128,6 +128,7 @@ export type SyncState =
   | "empty"
   | "remote_missing"
   | "unavailable"
+  | "offline"
   | "error";
 
 export interface SyncStatus {
@@ -154,6 +155,8 @@ export interface SyncStatus {
   remote_prefix?: string;
   remote_prefix_source?: string;
   remote_platform?: string;
+  remote_disabled?: boolean;
+  peer_id?: string;
   peer_name?: string;
   diff?: { added: string[]; removed: string[]; modified: string[]; total: number };
 }
@@ -169,9 +172,10 @@ export interface SyncResult extends SyncStatus {
 export interface SyncSummary {
   synced: SyncResult[];
   conflicts: SyncResult[];
-  failures: { game_key: string; app_name: string; error: string }[];
+  failures: { game_key: string; app_name: string; error: string; peer_name: string }[];
   skipped: { game_key: string; app_name: string; reason: string }[];
-  peer_name: string;
+  /** Names of the paired devices that did not answer. */
+  offline: string[];
 }
 
 export interface Backup {

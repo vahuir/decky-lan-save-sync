@@ -20,6 +20,9 @@ from typing import Any, Dict, Iterable, List, Optional
 
 DEFAULT_PORT = 42137
 
+# How many past versions of each save are remembered, by digest.
+MAX_HELD = 40
+
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "port": DEFAULT_PORT,
     "auto_sync_on_game_close": True,
@@ -218,6 +221,9 @@ class Store:
             )
             entry.setdefault("last_sync", {})
             entry.setdefault("excludes", [])
+            if "held" not in entry:
+                synced = sorted(entry["last_sync"].values(), key=lambda r: r.get("timestamp", 0))
+                entry["held"] = list(dict.fromkeys(r["digest"] for r in synced if r.get("digest")))
             entry.setdefault("enabled", True)
             entry.setdefault("auto_sync", True)
             entry.setdefault("manual_path", "")
@@ -230,6 +236,7 @@ class Store:
                 # What the devices last agreed on described another folder.
                 # Keeping it could pass this one off as a newer version.
                 game["last_sync"] = {}
+                game["held"] = []
             game["manual_path"] = path or ""
             self.save()
 
@@ -263,6 +270,7 @@ class Store:
     ) -> None:
         """Remember the common ancestor after a successful sync."""
         with self._lock:
+            self._hold(game_key, digest)
             self.game(game_key)["last_sync"][peer_id] = {
                 "digest": digest,
                 "direction": direction,
@@ -271,6 +279,30 @@ class Store:
                 "size": size,
             }
             self.save()
+
+    def _hold(self, game_key: str, digest: str) -> None:
+        held = self.game(game_key)["held"]
+        if digest in held:
+            held.remove(digest)
+        held.append(digest)
+        del held[:-MAX_HELD]
+
+    def note_held(self, game_key: str, *digests: str) -> None:
+        """Remember versions this device has had, or that its user turned down.
+
+        With three or more devices, two of them can get the same version from a
+        third without ever comparing notes. Finding a peer still on one of these
+        is what shows that it is behind, rather than in conflict.
+        """
+        with self._lock:
+            for digest in filter(None, digests):
+                self._hold(game_key, digest)
+            self.save()
+
+    def held_versions(self, game_key: str) -> List[str]:
+        """Versions this device has had, oldest first."""
+        with self._lock:
+            return list(self.game(game_key)["held"])
 
     def sync_history(self, game_key: str) -> Dict[str, Any]:
         return dict(self.game(game_key)["last_sync"])

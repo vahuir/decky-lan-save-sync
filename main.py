@@ -168,6 +168,16 @@ class Plugin:
             raise PeerUnavailable(f"{peer.get('name', 'That device')} is not on the network")
         return peer
 
+    def _live_peers(self) -> List[Dict[str, Any]]:
+        """Every paired device, at the address it was last seen on."""
+        peers = []
+        for device_id, peer in self.store.peers.items():
+            try:
+                peers.append(self._live_peer(device_id))
+            except PeerUnavailable:
+                peers.append(dict(peer))  # Reported as offline.
+        return peers
+
     @staticmethod
     def _error(exc: Exception) -> Dict[str, Any]:
         return {"ok": False, "error": str(exc), "error_type": type(exc).__name__}
@@ -342,42 +352,48 @@ class Plugin:
         except (PeerUnavailable, ProtocolError) as exc:
             return self._error(exc)
 
-    async def get_all_sync_status(self, device_id: str) -> Dict[str, Any]:
-        try:
-            peer = self._live_peer(device_id)
-            return {"ok": True, "statuses": await self.engine.status_all(peer)}
-        except (PeerUnavailable, ProtocolError) as exc:
-            return self._error(exc)
+    async def get_all_sync_status(self) -> Dict[str, Any]:
+        """Every game compared with every paired device."""
+        return {"ok": True, **await self.engine.status_all(self._live_peers())}
+
+    async def _announce(self, outcomes: List[Dict[str, Any]], game_key: str, app_name: str):
+        for outcome in outcomes:
+            if outcome.get("needs_user_choice") and not outcome.get("ok"):
+                await decky.emit(EVT_CONFLICT, game_key, app_name)
+            elif outcome.get("action") in (
+                protocol.DIRECTION_UPLOAD,
+                protocol.DIRECTION_DOWNLOAD,
+            ):
+                await decky.emit(EVT_SYNC, outcome["action"], outcome["peer_name"], game_key)
 
     async def sync_game(
-        self, device_id: str, game_key: str, resolution: str = ""
+        self, game_key: str, resolution: str = "", device_id: str = ""
     ) -> Dict[str, Any]:
+        """Sync a game with every paired device.
+
+        ``resolution`` answers a conflict with ``device_id``.
+        """
         try:
-            peer = self._live_peer(device_id)
-            result = await self.engine.sync_game(peer, game_key, resolution or None)
-            if result.get("needs_user_choice") and not result.get("ok"):
-                await decky.emit(EVT_CONFLICT, game_key, result.get("app_name", ""))
-            else:
-                await decky.emit(
-                    EVT_SYNC, result.get("action", "none"), peer.get("name", ""), game_key
-                )
-            return {"ok": True, "result": result}
+            peers = self._live_peers()
+            if not peers:
+                raise ProtocolError("pair a device first")
+            results = await self.engine.sync_everywhere(
+                peers, game_key, resolution or None, device_id
+            )
+            await self._announce(results, game_key, results[0].get("app_name", ""))
+            return {"ok": True, "results": results}
         except (PeerUnavailable, ProtocolError) as exc:
             return self._error(exc)
         except Exception as exc:
             decky.logger.error("sync_game failed: %s", traceback.format_exc())
             return self._error(exc)
 
-    async def sync_all(self, device_id: str) -> Dict[str, Any]:
+    async def sync_all(self) -> Dict[str, Any]:
+        """Sync every game with every paired device."""
         try:
-            peer = self._live_peer(device_id)
-            summary = await self.engine.sync_all(peer)
-            await decky.emit(
-                EVT_SYNC, "sync_all", peer.get("name", ""), str(len(summary["synced"]))
-            )
+            summary = await self.engine.sync_all(self._live_peers())
+            await decky.emit(EVT_SYNC, "sync_all", "", str(len(summary["synced"])))
             return {"ok": True, "summary": summary}
-        except (PeerUnavailable, ProtocolError) as exc:
-            return self._error(exc)
         except Exception as exc:
             decky.logger.error("sync_all failed: %s", traceback.format_exc())
             return self._error(exc)
@@ -422,27 +438,9 @@ class Plugin:
         if entry is None or not entry.is_resolved or not entry.enabled:
             return {"ok": True, "skipped": "no save folder for this game"}
 
-        results: List[Dict[str, Any]] = []
-        for device_id in list(self.store.peers):
-            try:
-                peer = self._live_peer(device_id)
-            except (PeerUnavailable, ProtocolError):
-                continue  # That device is simply not around right now.
-            try:
-                outcome = await self.engine.sync_game(peer, game_key)
-                results.append(outcome)
-                if outcome.get("needs_user_choice") and not outcome.get("ok"):
-                    await decky.emit(EVT_CONFLICT, game_key, entry.app_name)
-                elif outcome.get("action") in (
-                    protocol.DIRECTION_UPLOAD,
-                    protocol.DIRECTION_DOWNLOAD,
-                ):
-                    await decky.emit(
-                        EVT_SYNC, outcome["action"], peer.get("name", ""), game_key
-                    )
-            except Exception as exc:
-                decky.logger.error("auto-sync of %s failed: %s", game_key, exc)
-
+        # Devices that are simply not around right now come back as "offline".
+        results = await self.engine.sync_everywhere(self._live_peers(), game_key)
+        await self._announce(results, game_key, entry.app_name)
         return {"ok": True, "game_key": game_key, "results": results}
 
     # ------------------------------------------------------------------

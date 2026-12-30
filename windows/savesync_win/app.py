@@ -146,6 +146,7 @@ class SaveSyncApp:
         app.router.add_post("/api/manual-path", self._ui_manual_path)
         app.router.add_post("/api/save-files", self._ui_save_files)
         app.router.add_post("/api/sync-rules", self._ui_sync_rules)
+        app.router.add_post("/api/game-enabled", self._ui_game_enabled)
         app.router.add_post("/api/quit", self._ui_quit)
 
         self._ui_runner = web.AppRunner(app, access_log=None)
@@ -217,6 +218,14 @@ class SaveSyncApp:
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
+    async def _ui_game_enabled(self, request: web.Request) -> web.Response:
+        """Turn sync on or off for one game, whichever device starts it."""
+        body = await self._json_body(request)
+        enabled = bool(body["enabled"])
+        self.store.set_game_enabled(str(body["game_key"]), enabled)
+        self.provider.invalidate()
+        return web.json_response({"ok": True, "enabled": enabled})
+
     async def _ui_manual_path(self, request: web.Request) -> web.Response:
         """Point a game at a folder; an empty path goes back to the detected one."""
         body = await self._json_body(request)
@@ -239,6 +248,16 @@ class SaveSyncApp:
         if not peer.get("address"):
             raise PeerUnavailable(f"{peer.get('name', 'That device')} is not on the network")
         return peer
+
+    def _live_peers(self) -> List[Dict[str, Any]]:
+        """Every paired device, at the address it was last seen on."""
+        peers = []
+        for device_id, peer in self.store.peers.items():
+            try:
+                peers.append(self._live_peer(device_id))
+            except PeerUnavailable:
+                peers.append(dict(peer))  # Reported as offline.
+        return peers
 
     async def _ui_status(self, request: web.Request) -> web.Response:
         discovered = []
@@ -302,30 +321,25 @@ class SaveSyncApp:
         return web.json_response({"ok": True})
 
     async def _ui_sync_status(self, request: web.Request) -> web.Response:
-        try:
-            peer = self._live_peer(request.query["device_id"])
-            return web.json_response({"ok": True, "statuses": await self.engine.status_all(peer)})
-        except (PeerUnavailable, ProtocolError) as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response(await self.engine.status_all(self._live_peers()))
 
     async def _ui_sync(self, request: web.Request) -> web.Response:
+        """Sync a game with every device; ``device_id`` is whose conflict is answered."""
         body = await request.json()
-        try:
-            peer = self._live_peer(str(body["device_id"]))
-            result = await self.engine.sync_game(
-                peer, str(body["game_key"]), str(body.get("resolution") or "") or None
-            )
-            return web.json_response({"ok": True, "result": result})
-        except (PeerUnavailable, ProtocolError) as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        peers = self._live_peers()
+        if not peers:
+            return web.json_response({"ok": False, "error": "Pair a device first."}, status=400)
+        results = await self.engine.sync_everywhere(
+            peers,
+            str(body["game_key"]),
+            str(body.get("resolution") or "") or None,
+            str(body.get("device_id") or ""),
+        )
+        return web.json_response({"ok": True, "results": results})
 
     async def _ui_sync_all(self, request: web.Request) -> web.Response:
-        body = await request.json()
-        try:
-            peer = self._live_peer(str(body["device_id"]))
-            return web.json_response({"ok": True, "summary": await self.engine.sync_all(peer)})
-        except (PeerUnavailable, ProtocolError) as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        summary = await self.engine.sync_all(self._live_peers())
+        return web.json_response({"ok": True, "summary": summary})
 
     async def _ui_settings(self, request: web.Request) -> web.Response:
         body = await request.json()

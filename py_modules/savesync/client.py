@@ -135,11 +135,14 @@ class SyncClient:
 
     async def remote_manifest_detail(
         self, peer: Dict[str, Any], game_key: str
-    ) -> Optional[Tuple[Manifest, Dict[str, Any]]]:
+    ) -> Optional[Tuple[Optional[Manifest], Dict[str, Any]]]:
         """The peer's manifest plus the envelope around it.
 
         The envelope carries where the peer keeps this game's saves, which is
         what lets each device show both folder locations side by side.
+
+        The manifest is ``None`` when the peer has the game but its user turned
+        sync off for it; the envelope then says ``disabled``.
         """
         address, port = self._endpoint(peer)
         url = self._base(address, port) + f"/api/v1/games/{game_key}/manifest"
@@ -147,6 +150,10 @@ class SyncClient:
             async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
                 async with session.get(url, headers=self._auth_headers(peer)) as response:
                     if response.status == 404:
+                        with contextlib.suppress(ValueError, aiohttp.ContentTypeError):
+                            payload = await response.json()
+                            if isinstance(payload, dict) and payload.get("disabled"):
+                                return None, payload
                         return None
                     await self._raise_for_status(response)
                     payload = await response.json()

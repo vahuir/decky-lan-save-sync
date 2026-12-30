@@ -52,13 +52,14 @@ export const getSyncStatus =
     "get_sync_status",
   );
 export const getAllSyncStatus =
-  callable<[device_id: string], Result<{ statuses: SyncStatus[] }>>("get_all_sync_status");
+  callable<[], Result<{ statuses: SyncStatus[] }>>("get_all_sync_status");
+/** Syncs with every device. A resolution answers the conflict with device_id. */
 export const syncGame = callable<
-  [device_id: string, game_key: string, resolution: string],
-  Result<{ result: SyncResult }>
+  [game_key: string, resolution: string, device_id: string],
+  Result<{ results: SyncResult[] }>
 >("sync_game");
 export const syncAll =
-  callable<[device_id: string], Result<{ summary: SyncSummary }>>("sync_all");
+  callable<[], Result<{ summary: SyncSummary }>>("sync_all");
 
 export const getBackups =
   callable<[game_key: string], Result<{ backups: Backup[] }>>("get_backups");

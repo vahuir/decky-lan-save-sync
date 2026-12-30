@@ -16,8 +16,6 @@ import { PairingModal } from "./PairingModal";
 
 interface Props {
   status: Status;
-  activePeerId: string;
-  onSelectPeer: (deviceId: string) => void;
   onChanged: () => void;
   toast: (title: string, body: string) => void;
 }
@@ -70,8 +68,6 @@ function EnterCodeModal({
 
 export function DeviceSection({
   status,
-  activePeerId,
-  onSelectPeer,
   onChanged,
   toast,
 }: Props) {
@@ -126,7 +122,6 @@ export function DeviceSection({
         {paired.map((peer) => {
           const live = status.discovered.find((d) => d.device_id === peer.device_id);
           const online = Boolean(live);
-          const selected = peer.device_id === activePeerId;
           return (
             <PanelSectionRow key={peer.device_id}>
               <Field
@@ -137,11 +132,11 @@ export function DeviceSection({
                     ? `Online · ${live?.address}`
                     : `Offline · last seen ${relativeTime(peer.last_seen)}`
                 }
-                onActivate={() => onSelectPeer(peer.device_id)}
                 onOptionsActionDescription="Unpair"
                 onOptionsButton={() => confirmUnpair(peer)}
                 bottomSeparator="thick"
                 highlightOnFocus
+                focusable
               >
                 <div
                   style={{
@@ -149,7 +144,7 @@ export function DeviceSection({
                     color: online ? "#4c9e57" : "#7d8590",
                   }}
                 >
-                  {selected ? "● Selected" : online ? "Online" : "Offline"}
+                  {online ? "Online" : "Offline"}
                 </div>
               </Field>
             </PanelSectionRow>
