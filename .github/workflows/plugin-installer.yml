@@ -1,0 +1,49 @@
+name: Plugin installer
+
+# Builds an installable plugin zip on demand, without publishing a release.
+# Run it from the Actions tab and download the artifact from the run's page.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build plugin zip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Build the frontend
+        run: pnpm run build
+
+      - name: Package the plugin
+        run: scripts/package_plugin.sh
+
+      # GitHub zips every artifact itself. Uploading the unpacked payload makes
+      # that download the installable zip, rather than a zip holding another zip.
+      - name: Unpack for upload
+        run: unzip -q out/decky-local-saves-sync.zip -d out/installer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decky-local-saves-sync
+          path: out/installer
+          if-no-files-found: error
