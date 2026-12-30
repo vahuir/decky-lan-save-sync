@@ -3,12 +3,13 @@ import { addEventListener, definePlugin, removeEventListener, toaster } from "@d
 import { useCallback, useEffect, useState } from "react";
 import { FaCloudArrowUp } from "react-icons/fa6";
 
-import { getStatus, onGameEvent, setRunningGames, setSteamUser } from "./api";
+import { getLaunchGames, getStatus, onGameEvent, setRunningGames, setSteamUser } from "./api";
 import { DeviceSection } from "./components/DeviceSection";
 import { GamesSection } from "./components/GamesSection";
+import { syncBeforeLaunch } from "./components/LaunchModal";
 import { SettingsSection } from "./components/SettingsSection";
-import { currentUser, registerGameLifetime, runningGames } from "./steam";
-import type { Status } from "./types";
+import { currentUser, registerGameLifetime, registerLaunchHold, runningGames } from "./steam";
+import type { Status, SteamGame } from "./types";
 
 const EVT_PEERS = "savesync_peers_changed";
 const EVT_SYNC = "savesync_sync_event";
@@ -16,6 +17,18 @@ const EVT_CONFLICT = "savesync_conflict";
 
 function toast(title: string, body: string) {
   toaster.toast({ title, body });
+}
+
+/** The games to hold back when Play is pressed. Kept here: Steam does not wait for an answer. */
+let launchGames: SteamGame[] = [];
+
+async function refreshLaunchGames() {
+  try {
+    const res = await getLaunchGames();
+    if (res.ok) launchGames = res.games;
+  } catch (error) {
+    console.error("[savesync] could not read the games to hold back", error);
+  }
 }
 
 /** Tells the backend who is playing and what is open, in case it missed something. */
@@ -40,6 +53,7 @@ function Content() {
       const res = await getStatus();
       setStatus(res.ok ? res : null);
       setProblem(res.ok ? "" : res.error);
+      void refreshLaunchGames();
     } catch (error) {
       console.error("[savesync] failed to read status", error);
     }
@@ -102,12 +116,22 @@ function Content() {
 export default definePlugin(() => {
   // Auto-sync: send the save when a game exits. Starts are reported too, so that
   // an open game is left alone. The backend skips games Steam Cloud covers.
-  void reportSteamState();
+  void reportSteamState().then(refreshLaunchGames);
   const unhook = registerGameLifetime((appName, running, steamAppId) => {
-    onGameEvent(appName, running, steamAppId).catch((error) =>
-      console.error("[savesync] auto-sync failed", error),
-    );
+    onGameEvent(appName, running, steamAppId)
+      .catch((error) => console.error("[savesync] auto-sync failed", error))
+      .then(refreshLaunchGames);
   });
+  const unhold = registerLaunchHold(
+    (game) =>
+      launchGames.some(
+        (known) =>
+          known.steam_app_id === game.steam_app_id &&
+          (game.steam_app_id !== 0 || known.name === game.name),
+      ),
+    syncBeforeLaunch,
+  );
+  const peersListener = () => void refreshLaunchGames();
 
   const syncListener = (action: string, peerName: string, gameKey: string) => {
     if (action === "upload") toast("Save uploaded", `${gameKey} → ${peerName}`);
@@ -125,6 +149,7 @@ export default definePlugin(() => {
     });
   };
 
+  addEventListener(EVT_PEERS, peersListener);
   addEventListener<[string, string, string]>(EVT_SYNC, syncListener);
   addEventListener<[string, string]>(EVT_CONFLICT, conflictListener);
 
@@ -135,6 +160,8 @@ export default definePlugin(() => {
     icon: <FaCloudArrowUp />,
     onDismount() {
       unhook();
+      unhold();
+      removeEventListener(EVT_PEERS, peersListener);
       removeEventListener(EVT_SYNC, syncListener);
       removeEventListener(EVT_CONFLICT, conflictListener);
     },

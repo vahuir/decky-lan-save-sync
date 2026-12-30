@@ -295,6 +295,23 @@ class SyncEngine:
             "needs_user_choice": False,
         }
 
+    def _note_ahead(self, peer: Dict[str, Any], game_key: str, status: Dict[str, Any]) -> None:
+        if status["state"] == "unavailable":
+            return
+        ahead = status["state"] in (mf.DOWNLOAD, mf.REMOTE_ONLY, mf.CONFLICT)
+        self.store.note_ahead(
+            game_key,
+            peer["device_id"],
+            status["remote_digest"] if ahead else "",
+            status.get("remote_newest") or 0,
+        )
+
+    def _forget_overtaken(self, game_key: str, status: Dict[str, Any]) -> None:
+        """Drop the notes on versions that the one just agreed with a peer continues."""
+        for peer_id, note in self.store.ahead(game_key).items():
+            if self._had(status, note["digest"]):
+                self.store.note_ahead(game_key, peer_id, "")
+
     async def _compare_all(
         self, peers: List[Dict[str, Any]], game_key: str, refresh: bool = False
     ) -> List[Dict[str, Any]]:
@@ -307,6 +324,7 @@ class SyncEngine:
                 if peer.get("problem"):
                     raise ProtocolError(peer["problem"])
                 status = await self._compare(peer, game_key, refresh=False, local=local)
+                self._note_ahead(peer, game_key, status)
             except Exception as exc:  # One device's trouble must not stop the rest.
                 status = self._failure(game_key, exc)
                 status["app_name"] = getattr(entry, "app_name", "")
@@ -327,7 +345,13 @@ class SyncEngine:
         }
 
     @staticmethod
-    def _continues(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    def _had(status: Dict[str, Any], digest: str) -> bool:
+        """Whether a peer had this version before the one it has now."""
+        held, current = status["_held"], status["remote_digest"]
+        return digest in held and (current not in held or held.index(digest) < held.index(current))
+
+    @classmethod
+    def _continues(cls, one: Dict[str, Any], other: Dict[str, Any]) -> bool:
         """Whether a peer's version is the same as another's, or came after it."""
         shared = combine(
             combine(tuple(one["rules"]), tuple(one["peer_rules"])), tuple(other["peer_rules"])
@@ -335,17 +359,11 @@ class SyncEngine:
         if one["_remote"].without(shared).digest == other["_remote"].without(shared).digest:
             return True
 
-        def had(status: Dict[str, Any], digest: str) -> bool:
-            held, current = status["_held"], status["remote_digest"]
-            return digest in held and (
-                current not in held or held.index(digest) < held.index(current)
-            )
-
         # Back on an old version of its own: somebody restored it on purpose.
         went_back = other["remote_digest"] in other["_held"][:-1]
         return (
-            had(one, other["remote_digest"])
-            and not had(other, one["remote_digest"])
+            cls._had(one, other["remote_digest"])
+            and not cls._had(other, one["remote_digest"])
             and not went_back
         )
 
@@ -600,6 +618,8 @@ class SyncEngine:
             return list(outcomes.values())  # Without it there is nothing to pass on.
         for status in taking_part:
             peer_id = status["peer_id"]
+            if peer_id == winner or status["state"] == mf.IN_SYNC:
+                self._forget_overtaken(game_key, status)
             if peer_id == winner:
                 continue
             if not winner and status["state"] in (mf.IN_SYNC, mf.EMPTY):

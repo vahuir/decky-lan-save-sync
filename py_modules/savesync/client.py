@@ -247,6 +247,10 @@ class SyncClient:
                         async for chunk in response.content.iter_chunked(1 << 16):
                             handle.write(chunk)
 
+            if game_key in self.store.running_games:
+                # The player did not wait for it.
+                raise ProtocolError("the game was opened here while its save was arriving")
+
             backup_path = await asyncio.to_thread(
                 backup_directory,
                 Path(entry.save_path),

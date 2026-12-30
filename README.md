@@ -40,9 +40,10 @@ at the same time.                                   |
                                       Each one syncs when it is on.
 ```
 
-**Before you play on a device you have just turned on, give it about a minute.** Saves are not
-fetched at the moment you launch a game, and one that is already open is left alone until you
-close it. To be sure, press *Sync everything* first.
+**On the handheld, pressing Play gets the newest save first** and then starts the game. It warns you
+before starting if the game is open on another device, if there is a conflict, or if it knows of
+a newer save that it could not get. On Windows and Mac games start right away, so on a
+computer you have just turned on, wait about a minute or press *Sync everything* first.
 
 ## What to install
 
@@ -102,20 +103,25 @@ The first time two devices meet, a game that already has a different save on eac
 
 ## Syncing in detail
 
-Saves sync on their own at two moments:
+Saves sync on their own at these moments:
 
 | When | Setting |
 |------|---------|
+| You press Play, before the game starts (handheld only) | *Sync before a game starts* |
 | You close a game | *Sync when a game closes* |
 | A paired device appears on the network | *Sync when a device connects* |
 
-Both can be turned off, and for a single game with *Sync automatically* on the handheld or *Auto*
+Each can be turned off, and for a single game with *Sync automatically* on the handheld or *Auto*
 on the PC or Mac. You can always sync one game, or everything, by hand. Turning off *Sync this
 game* on a device leaves that game out of every sync with it.
 
 Every sync covers all the paired devices that are on. First each one reports which games it
 has open and which version of each save it has. A game that is open anywhere waits until it is
 closed. Then the newest version goes to all the others.
+
+When you press Play on the handheld, a window appears if the sync takes more than a moment, and you
+can play without waiting. A device that is off cannot say that it has a newer save: you are only
+warned of one if this device had already seen it, or if the storage has it.
 
 On Windows and Mac, a game counts as open while a program from its install folder is running.
 

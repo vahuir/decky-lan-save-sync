@@ -27,6 +27,8 @@ MAX_HELD = 40
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "port": DEFAULT_PORT,
     "auto_sync_on_game_close": True,
+    # Only the handheld can hold a game back until its save is here.
+    "auto_sync_on_game_launch": True,
     "auto_sync_on_connect": True,
     "discovery_enabled": True,
     "wiki_lookup_enabled": True,
@@ -276,6 +278,7 @@ class Store:
     def _forget(game: Dict[str, Any]) -> None:
         game["last_sync"] = {}
         game["held"] = []
+        game["ahead"] = {}
         # The peers still remember, so they have to be told not to go by it.
         game["forgotten"] = True
 
@@ -397,6 +400,7 @@ class Store:
                 "files": files,
                 "size": size,
             }
+            self.game(game_key).get("ahead", {}).pop(peer_id, None)
             self.save()
 
     def _hold(self, game_key: str, digest: str) -> None:
@@ -417,6 +421,32 @@ class Store:
             for digest in filter(None, digests):
                 self._hold(game_key, digest)
             self.save()
+
+    def note_ahead(self, game_key: str, peer_id: str, digest: str, newest: float = 0) -> None:
+        """Remember that a peer has a version this device lacks, or "" that it has none.
+
+        It outlives the peer's visit, so that the player can be warned of it.
+        """
+        with self._lock:
+            ahead = self.game(game_key).setdefault("ahead", {})
+            note = {"digest": digest, "newest": newest} if digest else None
+            if ahead.get(peer_id) == note:
+                return
+            if note:
+                ahead[peer_id] = note
+            else:
+                del ahead[peer_id]
+            self.save()
+
+    def ahead(self, game_key: str) -> Dict[str, Dict[str, Any]]:
+        """The paired devices known to have a version this one never had."""
+        with self._lock:
+            game = self.game(game_key)
+            return {
+                peer_id: dict(note)
+                for peer_id, note in game.get("ahead", {}).items()
+                if peer_id in self._data["peers"] and note["digest"] not in game["held"]
+            }
 
     def held_versions(self, game_key: str) -> List[str]:
         """Versions this device has had, oldest first."""

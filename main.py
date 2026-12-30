@@ -30,7 +30,7 @@ from savesync.discovery import DiscoveryService  # noqa: E402
 from savesync.gamedb import GameDB  # noqa: E402
 from savesync.pairing import PairingManager  # noqa: E402
 from savesync.protocol import PeerUnavailable, ProtocolError  # noqa: E402
-from savesync.provider import GameProvider  # noqa: E402
+from savesync.provider import ORIGIN_STEAM, GameProvider  # noqa: E402
 from savesync.server import SyncServer  # noqa: E402
 from savesync.state import DEFAULT_PORT, Store  # noqa: E402
 from savesync.syncengine import SyncEngine  # noqa: E402
@@ -46,6 +46,10 @@ EVT_CONFLICT = "savesync_conflict"
 #: The plugin's name up to 0.6.0. Decky names a plugin's folders after it.
 OLD_NAME = "Local Saves Sync"
 RENAMED = f"This plugin used to be called {OLD_NAME}. Uninstall that one to start this one."
+
+
+#: How long a device gets to answer when somebody is waiting to play.
+LAUNCH_PROBE_TIMEOUT = 2.0
 
 
 def _settings_dir() -> Path:
@@ -512,6 +516,87 @@ class Plugin:
         self.store.running_games = keys
         return {"ok": True}
 
+    async def get_launch_games(self) -> Dict[str, Any]:
+        """The games to hold back until their save is up to date.
+
+        The interface has to know beforehand: Steam only lets a launch be
+        stopped at the very moment it is announced.
+        """
+        if not self.store.peers or not self.store.get_setting("auto_sync_on_game_launch", True):
+            return {"ok": True, "games": []}
+        entries = await asyncio.to_thread(self.provider.list_games)
+        return {
+            "ok": True,
+            "games": [
+                {
+                    "name": entry.app_name,
+                    "steam_app_id": entry.app_id if entry.origin == ORIGIN_STEAM else 0,
+                }
+                for entry in entries
+                if entry.enabled and entry.auto_sync and entry.is_resolved
+            ],
+        }
+
+    async def prepare_launch(self, app_name: str, steam_app_id: int = 0) -> Dict[str, Any]:
+        """Get the newest save of a game whose launch is being held back.
+
+        ``state`` is ``ready``, or why playing now may not be a good idea:
+        ``conflict``, ``open`` on another device, or ``behind`` when a device is
+        known to have a version that could not be fetched. Any other trouble is
+        an ``error``, which is no reason to keep the player from playing.
+        """
+        entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id)
+        if entry is None:
+            return {"ok": True, "state": "ready", "reason": ""}
+        # Steam says it is not open here, so a stop must have been missed.
+        self.store.running_games.discard(entry.game_key)
+
+        async def answers(peer: Dict[str, Any]) -> bool:
+            try:
+                await asyncio.wait_for(
+                    self.client.probe(peer["address"], int(peer["port"])), LAUNCH_PROBE_TIMEOUT
+                )
+                return True
+            except (asyncio.TimeoutError, PeerUnavailable, ProtocolError, KeyError, ValueError):
+                return False
+
+        peers = self._live_peers()
+        up = await asyncio.gather(*(answers(peer) for peer in peers))
+        peers = [peer for peer, ok in zip(peers, up) if ok]
+        results = []
+        if peers:
+            results = await self.engine.sync_everywhere(peers, entry.game_key, automatic=True)
+
+        def report(state: str, found: List[Dict[str, Any]], **more: Any) -> Dict[str, Any]:
+            names = sorted({r.get("peer_name") or "another device" for r in found})
+            reason = next((r["reason"] for r in found if r.get("reason")), "")
+            return {
+                "ok": True, "state": state, "reason": reason, "devices": ", ".join(names), **more
+            }
+
+        conflicts = [r for r in results if r.get("needs_user_choice") and not r["ok"]]
+        if conflicts:
+            return report("conflict", conflicts)
+        opened = [r for r in results if r.get("state") == "open"]
+        if opened:
+            return report("open", opened)
+        errors = [r for r in results if r.get("state") == "error"]
+        ahead = self.store.ahead(entry.game_key)
+        if ahead:
+            troubles = {r.get("peer_id"): r.get("reason", "") for r in errors}
+            reached = {peer["device_id"] for peer in peers}
+            missing = [
+                {
+                    "peer_name": self.store.peers[peer_id].get("name"),
+                    "reason": troubles.get(peer_id)
+                    or ("" if peer_id in reached else "It is not on the network right now."),
+                }
+                for peer_id in ahead
+            ]
+            newest = max(note["newest"] for note in ahead.values())
+            return report("behind", missing, newest=newest)
+        return report("error", errors) if errors else report("ready", [])
+
     async def on_game_event(
         self, app_name: str, running: bool, steam_app_id: int = 0
     ) -> Dict[str, Any]:
@@ -521,7 +606,8 @@ class Plugin:
         what identifies it; most turn out to have Steam Cloud and are skipped.
 
         Only a stop syncs. By the time we hear of a start the game is already
-        loading, and a save that arrived then could be missed and overwritten.
+        loading, and a save that arrived then could be missed and overwritten:
+        that is what ``prepare_launch`` is for.
         """
         # Whatever the settings: other devices need to know what is open here.
         if running:

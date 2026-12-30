@@ -7,6 +7,7 @@
  */
 
 import { Router } from "@decky/ui";
+import type { SteamGame } from "./types";
 
 /** Steam's app_type bitmask values: a regular game, and a non-Steam shortcut. */
 const APP_TYPE_GAME = 1;
@@ -29,6 +30,13 @@ declare const SteamClient: {
     RegisterForAppLifetimeNotifications?: (
       cb: (update: LifetimeUpdate) => void,
     ) => { unregister: () => void };
+  };
+  Apps?: {
+    RegisterForGameActionStart?: (
+      cb: (actionId: number, gameId: string, action: string) => void,
+    ) => { unregister: () => void };
+    CancelGameAction?: (actionId: number) => void;
+    RunGame?: (gameId: string, launchOptions: string, param: number, source: number) => void;
   };
 } | undefined;
 
@@ -54,7 +62,7 @@ export function currentUser(): string {
 }
 
 /** The name and Steam id of a game, or nothing for tools, music and the like. */
-function identify(overview: AppOverview | undefined) {
+function identify(overview: AppOverview | undefined): SteamGame | undefined {
   const isShortcut = overview?.app_type === APP_TYPE_SHORTCUT;
   const name = overview?.display_name?.trim();
   if (!overview || !name || (!isShortcut && overview.app_type !== APP_TYPE_GAME)) return undefined;
@@ -100,6 +108,85 @@ export function registerGameLifetime(
     };
   } catch (error) {
     console.error("[savesync] could not hook game lifetime notifications", error);
+    return () => undefined;
+  }
+}
+
+/** How long after starting a held game its launch is let through. */
+const RELEASE_TIME = 30000;
+
+/** Steam's 64-bit game id holds a shortcut's app id in its upper half. */
+function appIdOf(gameId: string): number {
+  const id = BigInt(gameId);
+  return Number(id > BigInt(0xffffffff) ? id >> BigInt(32) : id);
+}
+
+function isRunning(appId: number): boolean {
+  const apps = Router?.RunningApps as unknown as AppOverview[] | undefined;
+  return Array.isArray(apps) && apps.some((app) => app.appid === appId);
+}
+
+/**
+ * Hold games back between pressing Play and starting them.
+ *
+ * Steam cannot pause a launch, so it is cancelled and started again once
+ * `prepare` is done. `wants` has to answer at once, or the launch gets away.
+ * Any trouble starts the game: not being able to play is worse than an old save.
+ */
+export function registerLaunchHold(
+  wants: (game: SteamGame) => boolean,
+  prepare: (game: SteamGame) => Promise<boolean>,
+): () => void {
+  const apps = typeof SteamClient !== "undefined" ? SteamClient?.Apps : undefined;
+  if (!apps?.RegisterForGameActionStart || !apps.CancelGameAction || !apps.RunGame) {
+    return () => undefined;
+  }
+  const held = new Set<string>();
+  const released = new Map<string, number>();
+
+  const start = (gameId: string) => {
+    released.set(gameId, Date.now());
+    apps.RunGame?.(gameId, "", -1, 100);
+  };
+
+  try {
+    const registration = apps.RegisterForGameActionStart((actionId, rawId, action) => {
+      try {
+        if (action !== "LaunchApp") return;
+        const gameId = String(rawId);
+        const release = released.get(gameId);
+        released.delete(gameId);
+        if (release !== undefined && Date.now() - release < RELEASE_TIME) return;
+
+        const appId = appIdOf(gameId);
+        const game = identify(appOverview(appId));
+        if (!game || isRunning(appId) || !wants(game)) return;
+
+        apps.CancelGameAction?.(actionId);
+        if (held.has(gameId)) return; // Play was pressed again meanwhile.
+        held.add(gameId);
+        prepare(game)
+          .catch((error) => {
+            console.error("[savesync] could not sync before the game", error);
+            return true;
+          })
+          .then((play) => {
+            held.delete(gameId);
+            if (play) start(gameId);
+          });
+      } catch (error) {
+        console.error("[savesync] could not hold a launch", error);
+      }
+    });
+    return () => {
+      try {
+        registration?.unregister();
+      } catch {
+        /* already gone */
+      }
+    };
+  } catch (error) {
+    console.error("[savesync] could not hook game launches", error);
     return () => undefined;
   }
 }

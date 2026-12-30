@@ -105,6 +105,7 @@ export interface PairingSession {
 export interface Settings {
   port: number;
   auto_sync_on_game_close: boolean;
+  auto_sync_on_game_launch: boolean;
   auto_sync_on_connect: boolean;
   discovery_enabled: boolean;
   wiki_lookup_enabled: boolean;
@@ -128,6 +129,21 @@ export interface Status {
   database_size: number;
   /** Games looked up on PCGamingWiki and cached on this device. */
   wiki_cache_size: number;
+}
+
+/** A game as Steam names it; steam_app_id is 0 for a non-Steam shortcut. */
+export interface SteamGame {
+  name: string;
+  steam_app_id: number;
+}
+
+/** Whether a game that is about to start has its newest save. */
+export interface LaunchState {
+  state: "ready" | "conflict" | "open" | "behind" | "error";
+  reason: string;
+  devices?: string;
+  /** When the save this device lacks was written, in seconds. */
+  newest?: number;
 }
 
 /** Mirrors savesync.manifest state constants. */

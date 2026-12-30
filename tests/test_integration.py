@@ -874,6 +874,35 @@ class SeveralDevicesTests(unittest.IsolatedAsyncioTestCase):
                 await transfer(self.deck.peer_record(self.pc), "balatro")
         self.assertSaves("v2", "v1", "v1")
 
+    async def test_remembers_a_newer_save_it_could_not_get(self):
+        await self.start_in_step()
+        self.assertEqual(self.deck.store.ahead("balatro"), {})
+        self.write(self.pc, "v2")
+        with mock.patch.object(self.deck.client, "download", side_effect=OSError("disk full")):
+            self.assertEqual(await self.sync(self.deck, self.pc), {"pc": "error"})
+        self.assertEqual(list(self.deck.store.ahead("balatro")), [self.pc.store.device_id])
+        # The laptop got it from the PC and went on, so its version includes it.
+        await self.sync(self.pc, self.laptop)
+        self.write(self.laptop, "v3")
+        self.assertEqual(await self.sync(self.deck, self.laptop), {"laptop": "download"})
+        self.assertEqual(self.deck.store.ahead("balatro"), {})
+
+    async def test_a_newer_save_that_arrives_is_no_longer_missing(self):
+        await self.start_in_step()
+        self.write(self.pc, "v2")
+        await self.deck.engine.status_all([self.deck.peer_record(self.pc)])
+        self.assertEqual(len(self.deck.store.ahead("balatro")), 1)
+        await self.sync(self.pc, self.deck)
+        self.assertEqual(self.deck.store.ahead("balatro"), {})
+
+    async def test_a_game_opened_here_meanwhile_is_not_overwritten(self):
+        await self.start_in_step()
+        self.write(self.pc, "v2")
+        self.deck.store.running_games = {"balatro"}
+        with self.assertRaisesRegex(protocol.ProtocolError, "was opened here"):
+            await self.deck.client.download(self.deck.peer_record(self.pc), "balatro")
+        self.assertSaves("v1", "v2", "v1")
+
     async def test_a_save_in_use_is_not_written(self):
         await self.start_in_step()
         self.write(self.deck, "v2")

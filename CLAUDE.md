@@ -154,6 +154,11 @@ carries the peer version it was decided on (`expect`).
 `autosync.py` starts syncs when a peer appears. `Store.running_games` is what is open here:
 Steam events on the Deck, processes on Windows (`savesync_win/running.py`).
 
+On the handheld, `registerLaunchHold` (`src/steam.ts`) cancels a launch, runs `prepare_launch` and
+starts the game again. Steam wants the cancellation at once, so the interface keeps the list of
+games to hold (`get_launch_games`). Any failure has to start the game. `Store.ahead` remembers
+the peers seen with a version this device lacks, to warn of it once they are off.
+
 Ancestors are kept per peer, so versions that travelled
 through a third device would look like conflicts; `SyncEngine._settle` clears those up
 with the version history in `state.py` (`held`). It may only ever turn a conflict into a

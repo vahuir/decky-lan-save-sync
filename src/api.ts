@@ -4,11 +4,13 @@ import { callable } from "@decky/api";
 import type {
   Backup,
   Game,
+  LaunchState,
   LinkOption,
   Result,
   SaveListing,
   Settings,
   Status,
+  SteamGame,
   SyncResult,
   SyncStatus,
   SyncSummary,
@@ -80,6 +82,11 @@ export const setRunningGames = callable<
   [games: { name: string; steam_app_id: number }[]],
   Result<{}>
 >("set_running_games");
+
+/** The games whose launch has to wait for their newest save. */
+export const getLaunchGames = callable<[], Result<{ games: SteamGame[] }>>("get_launch_games");
+export const prepareLaunch =
+  callable<[app_name: string, steam_app_id: number], Result<LaunchState>>("prepare_launch");
 
 /** steam_app_id is 0 for a non-Steam shortcut. */
 export const onGameEvent = callable<

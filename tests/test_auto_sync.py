@@ -1,5 +1,6 @@
 """The Decky backend's reaction to games starting and stopping."""
 
+import asyncio
 import sys
 import tempfile
 import types
@@ -27,7 +28,7 @@ from savesync.state import Store  # noqa: E402
 from savesync.util import slugify  # noqa: E402
 
 
-class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
+class PluginTestCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -55,6 +56,8 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.provider.find.side_effect = entry
         self.plugin.provider.note_opened.return_value = False
 
+
+class AutoSyncTests(PluginTestCase):
     async def test_syncs_by_default(self):
         await self.plugin.on_game_event("Game", False)
         self.plugin.engine.sync_everywhere.assert_awaited_once()
@@ -115,6 +118,84 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         result = await self.plugin.on_game_event("Game", False, 20)
         self.assertIn("skipped", result)
         self.plugin.engine.sync_everywhere.assert_not_awaited()
+
+
+class LaunchTests(PluginTestCase):
+    """Holding a game back until its newest save is here."""
+
+    def setUp(self):
+        super().setUp()
+        self.plugin.client = mock.Mock()
+        self.plugin.client.probe = mock.AsyncMock()
+        self.sync = self.plugin.engine.sync_everywhere
+
+    async def prepare(self, **outcome):
+        self.sync.return_value = [{"action": "none", "ok": False, "peer_name": "PC", **outcome}]
+        return await self.plugin.prepare_launch("Game")
+
+    async def test_syncs_and_reports_what_stands_in_the_way(self):
+        for outcome, state in (
+            ({"state": "download", "ok": True}, "ready"),
+            ({"state": "in_sync", "ok": True}, "ready"),
+            ({"state": "remote_missing"}, "ready"),
+            ({"state": "conflict", "needs_user_choice": True}, "conflict"),
+            ({"state": "open", "reason": "Open on PC."}, "open"),
+            ({"state": "error", "reason": "disk full"}, "error"),
+        ):
+            with self.subTest(outcome):
+                result = await self.prepare(**outcome)
+                self.assertEqual(result["state"], state)
+                self.assertEqual(result["reason"], outcome.get("reason", ""))
+
+    async def test_nobody_around_does_not_keep_the_player_waiting(self):
+        async def silent(*_args):
+            await asyncio.sleep(60)
+
+        self.plugin.client.probe.side_effect = silent
+        with mock.patch.object(main, "LAUNCH_PROBE_TIMEOUT", 0.05):
+            self.assertEqual((await self.prepare(state="download"))["state"], "ready")
+        self.sync.assert_not_awaited()
+
+    async def test_warns_of_a_newer_save_that_cannot_be_fetched(self):
+        store = self.plugin.store
+        store.add_peer("pc", "PC", "tok", "windows", "127.0.0.1", 1)
+        store.note_ahead("game", "pc", "v2", 1700000000)
+        self.plugin.client.probe.side_effect = main.PeerUnavailable("off")
+        result = await self.plugin.prepare_launch("Game")
+        self.assertEqual((result["state"], result["devices"]), ("behind", "PC"))
+        self.assertEqual(result["newest"], 1700000000)
+        self.assertIn("not on the network", result["reason"])
+
+        self.plugin.client.probe.side_effect = None
+        self.plugin._live_peers = lambda: [{"device_id": "pc", "address": "x", "port": 1}]
+        result = await self.prepare(state="error", reason="disk full", peer_id="pc")
+        self.assertEqual((result["state"], result["reason"]), ("behind", "disk full"))
+
+        store.record_sync("game", "pc", "v2", "download")
+        self.assertEqual((await self.prepare(state="in_sync", ok=True))["state"], "ready")
+
+    async def test_a_missed_stop_does_not_get_in_the_way(self):
+        self.plugin.store.running_games = {"game"}
+        await self.prepare(state="in_sync", ok=True)
+        self.assertEqual(self.plugin.store.running_games, set())
+
+    async def test_only_games_that_sync_are_held(self):
+        def entry(name, **options):
+            return GameEntry(game_key=name, app_name=name, **{"save_path": "/s", **options})
+
+        self.plugin.provider.list_games.return_value = [
+            entry("Shortcut", app_id=99),
+            entry("Steam", app_id=10, origin="steam"),
+            entry("Off", enabled=False),
+            entry("By hand", auto_sync=False),
+            entry("Unknown", save_path=""),
+        ]
+        self.assertEqual(
+            (await self.plugin.get_launch_games())["games"],
+            [{"name": "Shortcut", "steam_app_id": 0}, {"name": "Steam", "steam_app_id": 10}],
+        )
+        self.plugin.store.set_setting("auto_sync_on_game_launch", False)
+        self.assertEqual((await self.plugin.get_launch_games())["games"], [])
 
 
 class RenameTests(unittest.IsolatedAsyncioTestCase):

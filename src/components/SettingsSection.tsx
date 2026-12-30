@@ -29,6 +29,14 @@ export function SettingsSection({ status, onChanged }: Props) {
       </PanelSectionRow>
       <PanelSectionRow>
         <ToggleField
+          label="Sync before a game starts"
+          description="When you press Play, gets the newest save first and then starts the game."
+          checked={settings.auto_sync_on_game_launch}
+          onChange={(value) => update({ auto_sync_on_game_launch: value })}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ToggleField
           label="Sync when a device connects"
           description="Brings both up to date as soon as they see each other. Conflicts still wait for you."
           checked={settings.auto_sync_on_connect}
