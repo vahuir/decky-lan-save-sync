@@ -14,6 +14,10 @@ resolves to::
 
     C:/Users/dan/AppData/Roaming/Balatro                        (Windows)
     .../compatdata/2379780800/pfx/drive_c/users/steamuser/AppData/Roaming/Balatro
+
+macOS has no prefixes: games run natively, and most ports put in
+``~/Library/Application Support`` what they keep in ``AppData`` on Windows. That
+only holds for some, so there a location counts only once it exists.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
 IS_WINDOWS = platform.system() == "Windows"
+IS_MAC = platform.system() == "Darwin"
 
 # Placeholders understood in gamedb save-location templates.
 PLACEHOLDER_RE = re.compile(r"<([a-zA-Z]+)>")
@@ -32,6 +37,20 @@ PLACEHOLDER_RE = re.compile(r"<([a-zA-Z]+)>")
 
 def is_windows() -> bool:
     return IS_WINDOWS
+
+
+def is_mac() -> bool:
+    return IS_MAC
+
+
+def uses_prefixes() -> bool:
+    """Whether games run under Proton here, each with a profile of its own."""
+    return not (IS_WINDOWS or IS_MAC)
+
+
+def platform_name() -> str:
+    """What this device calls its platform to the others."""
+    return "windows" if IS_WINDOWS else "mac" if IS_MAC else "linux"
 
 
 # --------------------------------------------------------------------------
@@ -79,11 +98,20 @@ def _linux_steam_roots() -> List[Path]:
     ]
 
 
+def _mac_steam_roots() -> List[Path]:
+    return [Path.home() / "Library" / "Application Support" / "Steam"]
+
+
 def find_steam_root() -> Optional[Path]:
     """Locate the active Steam installation."""
     override = os.environ.get("SAVESYNC_STEAM_ROOT")
     candidates = [Path(override)] if override else []
-    candidates += _windows_steam_roots() if IS_WINDOWS else _linux_steam_roots()
+    if IS_WINDOWS:
+        candidates += _windows_steam_roots()
+    elif IS_MAC:
+        candidates += _mac_steam_roots()
+    else:
+        candidates += _linux_steam_roots()
 
     for candidate in candidates:
         try:
@@ -124,7 +152,7 @@ def find_library_folders(steam_root: Path) -> List[Path]:
 
     # SteamOS mounts removable media here; include it even if Steam has not
     # written it into libraryfolders.vdf yet.
-    if not IS_WINDOWS:
+    if uses_prefixes():
         for media_root in (Path("/run/media"), Path("/media")):
             if not media_root.is_dir():
                 continue
@@ -154,7 +182,7 @@ def find_library_folders(steam_root: Path) -> List[Path]:
 
 def find_compat_prefix(app_id: int, steam_root: Optional[Path] = None) -> Optional[Path]:
     """Return ``compatdata/<app_id>/pfx`` for a non-Steam shortcut, if it exists."""
-    if IS_WINDOWS:
+    if not uses_prefixes():
         return None
     steam_root = steam_root or find_steam_root()
     if steam_root is None:
@@ -208,6 +236,30 @@ def _windows_documents_dir(home: Path) -> Path:
     return home / "Documents"
 
 
+def mac_profile_roots() -> Dict[str, Path]:
+    """Placeholder -> where a native Mac port usually keeps the same thing."""
+    home = Path.home()
+    support = home / "Library" / "Application Support"
+    documents = home / "Documents"
+    return {
+        "home": home,
+        "winProfile": home,
+        "winAppData": support,
+        "winLocalAppData": support,
+        "winLocalAppDataLow": support,
+        "winDocuments": documents,
+        "winMyGames": documents / "My Games",
+        "winSavedGames": home / "Saved Games",
+        "winPublic": Path("/Users/Shared"),
+        "winProgramData": Path("/Library/Application Support"),
+    }
+
+
+def native_profile_roots() -> Dict[str, Path]:
+    """The placeholder table of a device where games run without a prefix."""
+    return mac_profile_roots() if IS_MAC else windows_profile_roots()
+
+
 def prefix_profile_roots(prefix: Path) -> Dict[str, Path]:
     """Placeholder -> directory inside a Proton prefix.
 
@@ -235,8 +287,8 @@ def prefix_profile_roots(prefix: Path) -> Dict[str, Path]:
 
 def save_roots(prefix: Optional[Path] = None) -> Dict[str, Path]:
     """The placeholder table for the current device."""
-    if IS_WINDOWS:
-        return windows_profile_roots()
+    if not uses_prefixes():
+        return native_profile_roots()
     if prefix is None:
         raise ValueError("a Proton prefix is required to resolve save roots on Linux")
     return prefix_profile_roots(prefix)
@@ -259,9 +311,17 @@ def is_too_broad(path: Path, roots: Iterable[Path] = ()) -> bool:
     protected = [Path(root) for root in roots]
     for home in homes:
         protected += [home, home / ".config", home / ".local" / "share", home / "Documents"]
+        if IS_MAC:
+            library = home / "Library"
+            protected += [library / name for name in ("Containers", "Preferences")]
 
+    def comparable(folder: Path) -> Path:
+        # Mac disks ignore case, but resolve() keeps it as it was typed.
+        return Path(str(folder).casefold()) if IS_MAC else folder
+
+    path = comparable(path)
     for root in protected:
-        root = root.resolve()
+        root = comparable(root.resolve())
         if path == root or path in root.parents:
             return True
     return False

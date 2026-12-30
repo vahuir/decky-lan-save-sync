@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for the Local Saves Sync Windows companion.
+"""PyInstaller spec for the Local Saves Sync companion.
 
-Builds a single self-contained SaveSync.exe. The shared ``savesync`` package is
+Builds a single self-contained SaveSync.exe, or SaveSync.app on a Mac. The shared ``savesync`` package is
 pulled straight out of ``py_modules`` so the executable and the Decky plugin are
 built from the identical source.
 
@@ -66,23 +66,52 @@ a = Analysis(
 
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="SaveSync",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    runtime_tmpdir=None,
-    # Windowed: no console flashes up when launched from Explorer. Use
-    # "SaveSync.exe --console" from a terminal for logs, or read savesync.log.
-    console=False,
-    disable_windowed_traceback=False,
-    icon=str(REPO_ROOT / "assets" / "savesync.ico")
-    if (REPO_ROOT / "assets" / "savesync.ico").is_file()
-    else None,
-)
+if sys.platform == "darwin":
+    sys.path[:0] = [str(REPO_ROOT / "windows"), str(PY_MODULES)]
+    from savesync.version import VERSION
+    from savesync_win.startup_mac import LABEL
+    from savesync_win.tray import make_image
+
+    icon = Path(workpath) / "SaveSync.icns"
+    make_image(16).save(icon)
+
+    # A folder inside the bundle rather than one file: it starts faster, and
+    # macOS can check it.
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SaveSync", console=False, upx=False)
+    app = BUNDLE(
+        COLLECT(exe, a.binaries, a.datas, name="SaveSync", upx=False),
+        name="SaveSync.app",
+        icon=str(icon),
+        bundle_identifier=LABEL,
+        version=VERSION,
+        info_plist={
+            # Only the menu bar icon, not one in the Dock too.
+            "LSUIElement": True,
+            # Without a window, macOS would slow its timers down.
+            "LSAppNapIsDisabled": True,
+            "NSLocalNetworkUsageDescription":
+                "SaveSync finds your other devices on this network to sync saves with them.",
+            "NSDocumentsFolderUsageDescription": "Some games keep their saves in Documents.",
+        },
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name="SaveSync",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=False,
+        runtime_tmpdir=None,
+        # Windowed: no console flashes up when launched from Explorer. Use
+        # "SaveSync.exe --console" from a terminal for logs, or read savesync.log.
+        console=False,
+        disable_windowed_traceback=False,
+        icon=str(REPO_ROOT / "assets" / "savesync.ico")
+        if (REPO_ROOT / "assets" / "savesync.ico").is_file()
+        else None,
+    )

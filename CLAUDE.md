@@ -34,6 +34,9 @@ python receiver/savesync_receiver run
 python scripts/package_receiver.py
 pyinstaller receiver/Receiver.spec --noconfirm
 
+# Build SaveSync.app and the receiver (Mac only) -> out/*-mac-<arch>.zip
+PYTHON=.venv/bin/python scripts/package_mac.sh
+
 # Build SaveSync.exe (Windows only)
 pip install -r windows/requirements-build.txt
 pyinstaller windows/SaveSync.spec --noconfirm --clean
@@ -61,6 +64,15 @@ entry written with Windows placeholders (`<winAppData>/Balatro`) resolves on **b
 against the real profile on Windows, against the prefix on Linux. `paths.windows_profile_roots()`
 and `paths.prefix_profile_roots()` are the two halves of that table; `expand_template()` applies it.
 Understanding this makes the rest of the codebase read easily.
+
+### macOS
+
+The companion in `windows/savesync_win/` also runs on a Mac (`SaveSync.spec` builds both).
+Games are native there, so `paths.mac_profile_roots()` maps the placeholders to
+`~/Library/Application Support`, but only as a hint: the provider drops locations that do not
+exist. Ask `paths.uses_prefixes()`, not `not is_windows()`, before assuming Proton. The menu bar
+icon must own the main thread, so asyncio runs on another (`__main__._run_mac`). Until the user
+allows local network access, resolving our own host name blocks: never do it on a Mac.
 
 ### Resolution chain (how a game becomes a syncable folder)
 

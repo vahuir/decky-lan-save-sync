@@ -13,9 +13,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import vdf
+from . import paths, vdf
 from .paths import find_library_folders, find_steam_root
 from .util import slugify
+
+
+_APP_BUNDLE_RE = re.compile(r'"?(/.*?\.app)(?=[/"]|$)', re.IGNORECASE)
 
 
 @dataclass
@@ -44,6 +47,11 @@ class Shortcut:
 
     @property
     def install_dir(self) -> Optional[Path]:
+        if paths.is_mac():
+            # The start folder of a Mac app is the shared /Applications.
+            bundle = _APP_BUNDLE_RE.match(self.exe.strip())
+            if bundle:
+                return Path(bundle.group(1))
         cleaned = (self.start_dir or "").strip().strip('"')
         if not cleaned:
             return None

@@ -130,7 +130,7 @@ def load_cloudless_games(
         logger(f"no Steam metadata, so left alone: {', '.join(sorted(unknown))}")
 
     # Launch options only matter for finding a Proton prefix.
-    if games and not paths.is_windows():
+    if games and paths.uses_prefixes():
         options = load_launch_options(steam_root)
         for app in games:
             app.launch_options = options.get(app.app_id, "")

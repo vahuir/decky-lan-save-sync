@@ -8,24 +8,30 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 from typing import Optional
 
 LOG = logging.getLogger("savesync.tray")
 
 
-def _make_image():
+def make_image(scale: int = 1):
     from PIL import Image, ImageDraw
 
-    size = 64
+    size = 64 * scale
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     # A cloud with an up/down arrow: "saves moving between devices".
-    draw.ellipse((6, 26, 34, 50), fill=(76, 158, 87, 255))
-    draw.ellipse((22, 18, 52, 48), fill=(76, 158, 87, 255))
-    draw.rectangle((16, 36, 50, 50), fill=(76, 158, 87, 255))
-    draw.polygon([(32, 20), (24, 32), (40, 32)], fill=(255, 255, 255, 255))
-    draw.rectangle((29, 32, 35, 44), fill=(255, 255, 255, 255))
+    green, white = (76, 158, 87, 255), (255, 255, 255, 255)
+
+    def at(*points):
+        return [point * scale for point in points]
+
+    draw.ellipse(at(6, 26, 34, 50), fill=green)
+    draw.ellipse(at(22, 18, 52, 48), fill=green)
+    draw.rectangle(at(16, 36, 50, 50), fill=green)
+    draw.polygon(at(32, 20, 24, 32, 40, 32), fill=white)
+    draw.rectangle(at(29, 32, 35, 44), fill=white)
     return image
 
 
@@ -38,7 +44,7 @@ class Tray:
         self._icon = None
         self._thread: Optional[threading.Thread] = None
 
-    def start(self) -> bool:
+    def create(self) -> bool:
         try:
             import pystray
         except ImportError:
@@ -52,19 +58,53 @@ class Tray:
             pystray.MenuItem("Quit", self._quit),
         )
         try:
-            self._icon = pystray.Icon("LocalSavesSync", _make_image(), "Local Saves Sync", menu)
+            self._icon = pystray.Icon("LocalSavesSync", make_image(), "Local Saves Sync", menu)
         except Exception as exc:
             LOG.warning("could not create the tray icon: %s", exc)
             return False
+        return True
 
+    def start(self) -> bool:
+        if not self.create():
+            return False
         self._thread = threading.Thread(target=self._icon.run, name="tray", daemon=True)
         self._thread.start()
         return True
 
+    def run_mac(self) -> None:
+        """Show the icon until it is stopped. macOS only allows it on the main thread."""
+        import AppKit
+
+        tray = self
+
+        class AppDelegate(AppKit.NSObject):
+            def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, _visible):
+                # Opening the app again does not start a second copy.
+                tray._open()
+                return False
+
+            def applicationWillTerminate_(self, _notification):
+                # Logging out, or quitting from the Activity Monitor.
+                try:
+                    asyncio.run_coroutine_threadsafe(tray.app.stop(), tray.loop).result(5)
+                except Exception as exc:
+                    LOG.warning("did not shut down cleanly: %r", exc)
+
+        delegate = AppDelegate.alloc().init()  # The application does not keep it alive.
+        AppKit.NSApplication.sharedApplication().setDelegate_(delegate)
+        self._icon.visible = True
+        # By default pystray shows the icon from another thread.
+        self._icon.run(setup=lambda _icon: None)
+
     def stop(self) -> None:
         if self._icon is not None:
             try:
-                self._icon.stop()
+                if sys.platform == "darwin":
+                    from PyObjCTools import AppHelper
+
+                    AppHelper.callAfter(self._icon.stop)
+                else:
+                    self._icon.stop()
             except Exception:
                 pass
 
@@ -75,12 +115,10 @@ class Tray:
 
     def _sync_all(self, *_args) -> None:
         async def run():
-            for device_id in list(self.app.store.peers):
-                try:
-                    peer = self.app._live_peer(device_id)
-                    await self.app.engine.sync_all(peer)
-                except Exception as exc:
-                    LOG.warning("tray sync failed: %s", exc)
+            try:
+                await self.app.engine.sync_all(self.app._live_peers())
+            except Exception as exc:
+                LOG.warning("tray sync failed: %s", exc)
 
         asyncio.run_coroutine_threadsafe(run(), self.loop)
 

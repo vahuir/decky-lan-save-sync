@@ -1,8 +1,10 @@
-"""Entry point for the Windows companion.
+"""Entry point for the companion.
 
     SaveSync.exe                 start in the tray and open the interface
     SaveSync.exe --no-browser    start without opening a browser window
     SaveSync.exe --console       run headless, logging to the terminal
+
+On a Mac the program is SaveSync.app/Contents/MacOS/SaveSync.
 """
 
 from __future__ import annotations
@@ -10,8 +12,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 import os
 import sys
+import threading
 import webbrowser
 from pathlib import Path
 
@@ -65,6 +69,41 @@ async def _run(args) -> int:
     return 0
 
 
+def _run_mac(args) -> int:
+    """Like :func:`_run`, with the icon on the main thread and the rest on another."""
+    from savesync_win.tray import Tray
+
+    app = SaveSyncApp()
+    loop = asyncio.new_event_loop()
+    tray = Tray(app, loop)
+    if not tray.create():
+        args.console = True
+        return asyncio.run(_run(args))
+
+    async def serve():
+        await app.start()
+        if not args.no_browser:
+            app.open_ui()
+        await app._stopping.wait()
+
+    failed = []
+
+    def work():
+        try:
+            loop.run_until_complete(serve())
+        except Exception:
+            logging.getLogger("savesync").exception("stopped by an error")
+            failed.append(True)
+        finally:
+            tray.stop()
+
+    worker = threading.Thread(target=work, name="savesync", daemon=True)
+    worker.start()
+    tray.run_mac()
+    worker.join(10)
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     if already_running():
@@ -80,6 +119,8 @@ def main(argv=None) -> int:
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
     try:
+        if sys.platform == "darwin" and not args.console:
+            return _run_mac(args)
         return asyncio.run(_run(args))
     except KeyboardInterrupt:
         return 0

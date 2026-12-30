@@ -135,7 +135,11 @@ def _dir_stats(path: Path, max_entries: int = 20000) -> Dict[str, float]:
 
 def _annotate(candidate: SaveCandidate) -> SaveCandidate:
     path = Path(candidate.path)
-    if path.is_dir():
+    try:
+        is_dir = path.is_dir()
+    except OSError:
+        is_dir = False  # macOS can deny access to Documents.
+    if is_dir:
         stats = _dir_stats(path)
         candidate.exists = True
         candidate.file_count = int(stats["file_count"])
@@ -202,6 +206,9 @@ def heuristic_candidates(
 
             for child in children:
                 if not child.is_dir() or child.name.lower() in JUNK_DIR_NAMES:
+                    continue
+                # On a Mac, Steam itself lives among the games' folders.
+                if any((folder / "steamapps").is_dir() for folder in (child, child.parent)):
                     continue
                 resolved = str(child)
                 if resolved in seen:

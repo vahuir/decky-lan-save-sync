@@ -1,4 +1,4 @@
-"""The Windows companion application.
+"""The companion application for Windows and macOS.
 
 Runs two servers:
 
@@ -30,6 +30,7 @@ from savesync.client import SyncClient
 from savesync.discovery import DiscoveryService
 from savesync.gamedb import GameDB
 from savesync.pairing import PairingManager
+from savesync.paths import platform_name
 from savesync.protocol import PeerUnavailable, ProtocolError
 from savesync.provider import GameProvider
 from savesync.server import SyncServer
@@ -38,8 +39,13 @@ from savesync.syncengine import SyncEngine
 from savesync.version import VERSION
 from savesync.wikidb import WikiCache
 
-from . import running, startup
+from . import running
 from .paths_win import bundled, data_dir, log_file, runtime_dir, state_file
+
+if sys.platform == "darwin":
+    from . import startup_mac as startup
+else:
+    from . import startup
 
 UI_PORT = 42139
 LOG = logging.getLogger("savesync")
@@ -75,7 +81,7 @@ def already_running() -> bool:
 
 class SaveSyncApp:
     def __init__(self) -> None:
-        self.store = Store(state_file(), platform_name="windows")
+        self.store = Store(state_file(), platform_name=platform_name())
         self.db = GameDB.load(bundled("data/gamedb.json"))
         self.wiki = WikiCache(data_dir() / "wikicache.json", logger=LOG.info)
         self.provider = GameProvider(self.store, self.db, logger=LOG.info, wiki=self.wiki)
@@ -109,12 +115,12 @@ class SaveSyncApp:
     # -- lifecycle ---------------------------------------------------------
 
     async def start(self) -> None:
-        LOG.info("Local Saves Sync (Windows) %s starting", VERSION)
+        LOG.info("Local Saves Sync (%s) %s starting", platform_name(), VERSION)
         LOG.info("%d games in the save database", len(self.db))
         try:
             startup.follow_moved_exe()
         except OSError as exc:
-            LOG.warning("could not update the start with Windows: %s", exc)
+            LOG.warning("could not update starting on sign-in: %s", exc)
 
         # Before anything can sync: games may be open already.
         self._watcher = asyncio.create_task(self._watch_games())
@@ -127,7 +133,7 @@ class SaveSyncApp:
             self.discovery = DiscoveryService(
                 device_id=self.store.device_id,
                 device_name=self.store.device_name,
-                platform="windows",
+                platform=platform_name(),
                 api_port=self.server.port,
                 version=VERSION,
                 on_change=self._peers_changed,
@@ -407,14 +413,15 @@ class SaveSyncApp:
             {
                 "version": VERSION,
                 "revision": self.revision,
-                # Not a stored setting: Windows and its Task Manager can change it too.
+                # Not a stored setting: the system can change it too.
                 "startup": {
                     "available": bool(startup.command()),
                     "enabled": startup.is_enabled(),
+                    "unavailable": startup.UNAVAILABLE,
                 },
                 "device_id": self.store.device_id,
                 "device_name": self.store.device_name,
-                "platform": "windows",
+                "platform": platform_name(),
                 "port": self.server.port,
                 "settings": self.store.settings,
                 "peers": [
@@ -497,11 +504,11 @@ class SaveSyncApp:
         return web.json_response({"ok": True, "settings": self.store.settings})
 
     async def _ui_startup(self, request: web.Request) -> web.Response:
-        """Start with Windows, or stop doing so."""
+        """Start when the user signs in, or stop doing so."""
         body = await self._json_body(request)
         if not startup.command():
             return web.json_response(
-                {"ok": False, "error": "Only SaveSync.exe can start with Windows."}, status=400
+                {"ok": False, "error": startup.UNAVAILABLE}, status=400
             )
         try:
             startup.set_enabled(bool(body["enabled"]))

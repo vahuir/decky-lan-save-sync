@@ -148,9 +148,37 @@ Grab both files from the [latest release](https://github.com/vahuir/decky-local-
 Allow it through the firewall on **private** networks when prompted. To have it always
 running, turn on *Start with Windows* in its settings.
 
+**Mac** — `SaveSync.app` does the same from the menu bar. See [On a Mac](#on-a-mac).
+
 Then pair them: on the handheld tap **Show pairing code for this device**, and
 enter the 6-digit code on the PC (or the other way round). Both devices must be
 on the same network.
+
+## On a Mac
+
+Download `SaveSync-mac-arm64.zip` from the
+[latest release](https://github.com/vahuir/decky-local-saves-sync/releases/latest), unzip it
+and move `SaveSync.app` to *Applications*. It is for Macs with Apple silicon and macOS 11 or
+later; the receiver is `savesync-receiver-mac-arm64.zip`.
+
+- When macOS asks, **allow access to the local network**. Without it the other devices are
+  not found. It can be changed in *System Settings → Privacy & Security → Local Network*.
+- The app is not signed by a registered developer, so macOS refuses to open it at first.
+  Allow it in *System Settings → Privacy & Security*.
+- Games run natively on a Mac and not all of them save where the Windows version would, so a
+  save folder is only used once it exists. Play the game once, or use *Change folder…*. That
+  is also the way for games inside CrossOver and the like.
+- Some games write different saves on each system. Try one you can afford to lose first.
+
+Its data is in `~/Library/Application Support/LocalSavesSync`.
+
+To build both on a Mac, also an Intel one, with Python 3.11 or later:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r windows/requirements-build.txt
+PYTHON=.venv/bin/python scripts/package_mac.sh     # leaves the zips in out/
+```
 
 ## Using it
 
@@ -165,7 +193,7 @@ manual.
 Before moving anything, every device reports which games it has open and which version of
 each save it has. A game open on any of them waits until it is closed. The newest version
 then goes to all the others, and if the versions contradict each other nothing changes on
-any device until you choose. On Windows, a game counts as open while a program from its
+any device until you choose. On Windows and macOS, a game counts as open while a program from its
 install folder is running.
 
 All devices need the same version up to the second number: 0.6 does not sync with 0.5.
@@ -209,7 +237,7 @@ src/                     Decky plugin frontend (TypeScript + React)
 py_modules/savesync/     shared core, used unchanged by BOTH devices
 data/gamedb.json         curated save locations
 py_modules/savesync/wikidb.py   PCGamingWiki fallback and its on-device cache
-windows/savesync_win/    Windows companion (tray + local web interface)
+windows/savesync_win/    Windows and Mac companion (tray + local web interface)
 windows/SaveSync.spec    PyInstaller build
 receiver/                the always-on receiver (Linux, macOS, Windows)
 tests/                   test suite

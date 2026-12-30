@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass, asdict
 from typing import Callable, Dict, List, Optional
 
+from . import paths
 from .version import PROTOCOL_VERSION
 
 MULTICAST_GROUP = "239.255.42.99"
@@ -58,6 +59,10 @@ def local_ipv4_addresses() -> List[str]:
     primary = primary_ipv4()
     if primary:
         addresses.add(primary)
+    if paths.is_mac():
+        # Looking up our own name asks the network, and macOS holds that back,
+        # and us with it, until the user allows access to it.
+        return sorted(addresses)
     with contextlib.suppress(OSError):
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             addresses.add(info[4][0])

@@ -412,6 +412,9 @@ function renderGames() {
   box.innerHTML = rows.concat(extra).join("");
 }
 
+const startupLabel = () =>
+  STATE.status.platform === "windows" ? "Start with Windows" : "Start when you sign in";
+
 function renderSettings() {
   const s = STATE.status.settings;
   const check = (key, label, help) => `
@@ -419,13 +422,13 @@ function renderSettings() {
       <input type="checkbox" data-setting="${key}" ${s[key] ? "checked" : ""}>
       <span class="grow"><span class="title">${label}</span><br><span class="sub">${help}</span></span>
     </label>`;
-  const { available, enabled } = STATE.status.startup;
+  const { available, enabled, unavailable } = STATE.status.startup;
   $("settings").innerHTML =
     `<label class="check">
       <input type="checkbox" id="startup" ${enabled ? "checked" : ""} ${available ? "" : "disabled"}>
-      <span class="grow"><span class="title">Start with Windows</span><br><span class="sub">${available
+      <span class="grow"><span class="title">${startupLabel()}</span><br><span class="sub">${available
         ? "Keeps saves in sync from the moment you sign in, without opening this page."
-        : "Only available in SaveSync.exe."}</span></span>
+        : escapeHtml(unavailable)}</span></span>
     </label>` +
     check("auto_sync_on_game_close", "Sync when a game closes", "Uploads your save as soon as you quit.") +
     check("auto_sync_on_game_launch", "Sync when a game launches", "Pulls the newest save before you play.") +
@@ -823,8 +826,8 @@ document.addEventListener("change", async (event) => {
   if (event.target.id === "startup") {
     const wanted = event.target.checked;
     const res = await api.post("/api/startup", { enabled: wanted });
-    toast(!res.ok ? res.error : wanted ? "SaveSync will start with Windows."
-      : "SaveSync will not start with Windows.");
+    toast(!res.ok ? res.error : wanted ? "SaveSync will start when you sign in."
+      : "SaveSync will not start when you sign in.");
     await loadStatus();
     return;
   }

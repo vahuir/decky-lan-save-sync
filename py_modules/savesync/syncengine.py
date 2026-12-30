@@ -179,7 +179,7 @@ class SyncEngine:
         payload["prefix"] = local_entry.prefix
         payload["prefix_source"] = local_entry.prefix_source
         payload["save_source"] = local_entry.save_source
-        payload["local_platform"] = "windows" if paths.is_windows() else "linux"
+        payload["local_platform"] = paths.platform_name()
         # Where the *other* device keeps this save, so each side can show both.
         payload["remote_save_path"] = remote_meta.get("save_path", "")
         payload["remote_save_source"] = remote_meta.get("save_source", "")

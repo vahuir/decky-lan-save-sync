@@ -1,8 +1,9 @@
-"""Where the Windows companion keeps its own data."""
+"""Where the companion keeps its own data."""
 
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 APP_NAME = "LocalSavesSync"
@@ -11,6 +12,8 @@ APP_NAME = "LocalSavesSync"
 def data_dir() -> Path:
     """Per-user application data, created on first use."""
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+    if not base and sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
     root = Path(base) / APP_NAME if base else Path.home() / f".{APP_NAME.lower()}"
     root.mkdir(parents=True, exist_ok=True)
     return root
@@ -36,8 +39,6 @@ def bundled(relative: str) -> Path:
     PyInstaller unpacks data files into ``sys._MEIPASS`` at runtime; during
     normal development the same files sit in the repository.
     """
-    import sys
-
     base = getattr(sys, "_MEIPASS", None)
     if base:
         return Path(base) / relative

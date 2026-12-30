@@ -5,6 +5,7 @@ This is the one place that knows how the two platforms differ:
 * **Linux/SteamOS** - each game has its own Proton prefix under
   ``compatdata``; save roots live inside it.
 * **Windows** - the game writes to the real user profile; there is no prefix.
+* **macOS** - no prefix either, but the Windows locations are only a hint.
 
 Everything downstream (server, client, sync engine) works with the resulting
 :class:`GameEntry` list and never branches on platform again.
@@ -220,8 +221,8 @@ class GameProvider:
         if install_dir:
             entry.install_dir = str(install_dir)
 
-        if paths.is_windows():
-            roots = paths.windows_profile_roots()
+        if not paths.uses_prefixes():
+            roots = paths.native_profile_roots()
         else:
             resolution = resolve_prefix_info(shortcut, self.steam_root, self._libraries)
             if resolution.prefix is None and manual_path:
@@ -260,6 +261,15 @@ class GameProvider:
             manual_override=manual_path,
             wiki_db=self._wiki_db,
         )
+        if paths.is_mac() and not manual_path:
+            # A Mac port may save elsewhere, and a save put where the game
+            # never looks would pass for a successful sync.
+            candidates = [c for c in candidates if c.exists]
+            if not candidates:
+                entry.unresolved_reason = (
+                    "Could not find this game's saves on this Mac. Play it once, "
+                    "or choose its save folder yourself."
+                )
         entry.candidates = candidates
 
         best = next((c for c in candidates if c.exists), None) or (
@@ -486,8 +496,8 @@ class GameProvider:
             folder = Path(chosen)
             if not folder.is_absolute() or not folder.is_dir():
                 raise ValueError(f"{chosen} is not a folder on this device")
-            if paths.is_windows():
-                roots = paths.windows_profile_roots()
+            if not paths.uses_prefixes():
+                roots = paths.native_profile_roots()
             else:
                 entry = self.get(game_key)
                 prefix = entry.prefix if entry else ""

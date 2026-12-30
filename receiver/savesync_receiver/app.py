@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import secrets
-import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -19,6 +18,7 @@ from savesync.autosync import AutoSync
 from savesync.client import SyncClient
 from savesync.discovery import DiscoveryService
 from savesync.pairing import PairingManager
+from savesync.paths import platform_name
 from savesync.protocol import PeerUnavailable
 from savesync.server import SyncServer
 from savesync.state import SaveBusy, Store
@@ -37,10 +37,6 @@ BACKUPS_KEPT = 30
 PASS_ON_DELAY = 10.0
 PASS_ON_TRIES = 3
 CONTROL_FILE = "control.json"
-
-
-def platform_name() -> str:
-    return {"win32": "windows", "darwin": "mac"}.get(sys.platform, "linux")
 
 
 class ReceiverApp:

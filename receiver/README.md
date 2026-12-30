@@ -12,6 +12,9 @@ handheld or the PC, as usual.
 
 **Windows** — run `savesync-receiver.exe` from a terminal, or double-click it.
 
+**macOS** — unzip `savesync-receiver-mac-arm64.zip` and run `savesync-receiver` from a
+terminal, or double-click it. See [On a Mac](../README.md#on-a-mac) for the permissions.
+
 **Linux and macOS** — with Python 3.11 or later, from the unpacked `savesync-receiver.zip`
 or from this repository:
 
@@ -92,6 +95,9 @@ WantedBy=default.target
   <key>KeepAlive</key><true/>
 </dict></plist>
 ```
+
+With the executable, `ProgramArguments` is just `/path/to/savesync-receiver` and `run`. macOS
+may ask to allow it on the local network.
 
 **Windows** — press Win+R, open `shell:startup`, and put a shortcut to
 `savesync-receiver.exe` there.

@@ -223,6 +223,7 @@ class ProviderTests(SteamTree):
         super().setUp()
         for target in (
             mock.patch.object(paths, "IS_WINDOWS", False),
+            mock.patch.object(paths, "IS_MAC", False),
             mock.patch.object(paths, "find_steam_root", lambda: self.steam),
         ):
             target.start()
