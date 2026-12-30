@@ -12,16 +12,17 @@ Everything downstream (server, client, sync engine) works with the resulting
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from . import paths
+from . import paths, rules as sync_rules
 from .appinfo import AppInfoReader
 from .paths import find_library_folders
 from .gamedb import GameDB, SaveCandidate, resolve_save_locations
-from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest
+from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest, is_excluded
 from .shortcuts import Shortcut, load_shortcuts, resolve_prefix_info
 from .steamapps import SteamApp, load_cloudless_games
 
@@ -311,12 +312,99 @@ class GameProvider:
 
     # -- manifests ---------------------------------------------------------
 
-    def excludes_for(self, game_key: str):
-        extra = tuple(self.store.game(game_key).get("excludes") or ())
-        return DEFAULT_EXCLUDES + extra
+    def rules_for(self, game_key: str) -> sync_rules.Rules:
+        """This device's own rules for which files to leave out."""
+        return tuple(self.store.game(game_key).get("excludes") or ())
 
-    def manifest(self, game_key: str, refresh: bool = False) -> Manifest:
+    def manifest(
+        self, game_key: str, refresh: bool = False, rules: sync_rules.Rules = ()
+    ) -> Manifest:
+        """Hash a save folder, minus what our rules and any extra ones leave out."""
         entry = self.get(game_key, refresh=refresh)
         if entry is None or not entry.save_path:
             return Manifest()
-        return build_manifest(Path(entry.save_path), excludes=self.excludes_for(game_key))
+        return build_manifest(
+            Path(entry.save_path),
+            rules=sync_rules.combine(self.rules_for(game_key), rules),
+        )
+
+    # -- user choices ------------------------------------------------------
+
+    def set_manual_path(self, game_key: str, path: str) -> str:
+        """Point a game at a folder, or back at the detected one with ``""``."""
+        chosen = os.path.expanduser(path.strip()) if path else ""
+        if chosen:
+            folder = Path(chosen)
+            if not folder.is_absolute() or not folder.is_dir():
+                raise ValueError(f"{chosen} is not a folder on this device")
+            if paths.is_windows():
+                roots = paths.windows_profile_roots()
+            else:
+                entry = self.get(game_key)
+                prefix = entry.prefix if entry else ""
+                roots = paths.prefix_profile_roots(Path(prefix)) if prefix else {}
+            if paths.is_too_broad(folder, roots.values()):
+                raise ValueError(
+                    f"{chosen} holds much more than one game's saves. Pick the game's own folder."
+                )
+        self.store.set_manual_path(game_key, chosen)
+        self.invalidate()
+        return chosen
+
+    def set_rules(self, game_key: str, raw) -> sync_rules.Rules:
+        cleaned = sync_rules.normalise(raw)
+        self.store.set_game_rules(game_key, cleaned)
+        return cleaned
+
+    def browse_save(self, game_key: str, folder: str = "") -> Dict[str, object]:
+        """One level of a save folder, with the rule that leaves each item out."""
+        entry = self.get(game_key)
+        if entry is None or not entry.save_path or not Path(entry.save_path).is_dir():
+            raise ValueError("no save folder resolved for this game")
+        root = Path(entry.save_path).resolve()
+        target = (root / folder).resolve()
+        if target != root and root not in target.parents:
+            raise ValueError("that folder is outside the save folder")
+
+        rules = self.rules_for(game_key)
+        items: List[Dict[str, object]] = []
+        with os.scandir(target) as children:
+            for child in children:
+                if child.is_symlink():
+                    continue
+                relpath = (target / child.name).relative_to(root).as_posix()
+                is_folder = child.is_dir()
+                files, size = 0, 0
+                if is_folder:
+                    for parent, _dirs, names in os.walk(child.path):
+                        for name in names:
+                            full = Path(parent) / name
+                            if is_excluded(full.relative_to(root).as_posix(), DEFAULT_EXCLUDES):
+                                continue
+                            try:
+                                size += full.lstat().st_size
+                            except OSError:
+                                continue
+                            files += 1
+                    if not files:
+                        continue
+                elif is_excluded(relpath, DEFAULT_EXCLUDES):
+                    continue
+                else:
+                    files, size = 1, child.stat().st_size
+                items.append(
+                    {
+                        "name": child.name,
+                        "path": relpath,
+                        "is_folder": is_folder,
+                        "file_count": files,
+                        "size": size,
+                        "rule": sync_rules.matching_rule(relpath, rules, is_folder),
+                    }
+                )
+        items.sort(key=lambda item: (not item["is_folder"], str(item["name"]).lower()))
+        return {
+            "folder": "" if target == root else target.relative_to(root).as_posix(),
+            "items": items,
+            "rules": list(rules),
+        }

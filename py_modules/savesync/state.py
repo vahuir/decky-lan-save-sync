@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 DEFAULT_PORT = 42137
 
@@ -225,7 +225,12 @@ class Store:
 
     def set_manual_path(self, game_key: str, path: str) -> None:
         with self._lock:
-            self.game(game_key)["manual_path"] = path or ""
+            game = self.game(game_key)
+            if game["manual_path"] != (path or ""):
+                # What the devices last agreed on described another folder.
+                # Keeping it could pass this one off as a newer version.
+                game["last_sync"] = {}
+            game["manual_path"] = path or ""
             self.save()
 
     def set_game_enabled(self, game_key: str, enabled: bool) -> None:
@@ -236,6 +241,11 @@ class Store:
     def set_game_auto_sync(self, game_key: str, auto_sync: bool) -> None:
         with self._lock:
             self.game(game_key)["auto_sync"] = bool(auto_sync)
+            self.save()
+
+    def set_game_rules(self, game_key: str, rules: Iterable[str]) -> None:
+        with self._lock:
+            self.game(game_key)["excludes"] = list(rules)
             self.save()
 
     def last_sync_digest(self, game_key: str, peer_id: str) -> Optional[str]:

@@ -142,6 +142,7 @@ class SaveSyncApp:
         app.router.add_get("/api/sync-status", self._ui_sync_status)
         app.router.add_get("/api/backups", self._ui_backups)
         app.router.add_post("/api/lookup-online", self._ui_lookup_online)
+        app.router.add_post("/api/manual-path", self._ui_manual_path)
         app.router.add_post("/api/quit", self._ui_quit)
 
         self._ui_runner = web.AppRunner(app, access_log=None)
@@ -171,6 +172,21 @@ class SaveSyncApp:
             return web.json_response({"resolved": [game_key] if found else []})
         resolved = await asyncio.to_thread(self.provider.lookup_missing_online)
         return web.json_response({"resolved": resolved})
+
+    async def _ui_manual_path(self, request: web.Request) -> web.Response:
+        """Point a game at a folder; an empty path goes back to the detected one."""
+        # Browsers only let another site send JSON after a CORS preflight, which
+        # we never answer, so this keeps web pages from choosing the folder.
+        if request.content_type != "application/json":
+            return web.json_response({"ok": False, "error": "expected JSON"}, status=415)
+        body = await request.json()
+        try:
+            path = await asyncio.to_thread(
+                self.provider.set_manual_path, str(body["game_key"]), str(body.get("path") or "")
+            )
+            return web.json_response({"ok": True, "path": path})
+        except (ValueError, OSError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     def _live_peer(self, device_id: str) -> Dict[str, Any]:
         peer = self.store.get_peer(device_id)

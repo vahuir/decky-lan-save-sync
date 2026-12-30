@@ -19,7 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest
+from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest, is_excluded
+from .rules import Rules, is_left_out
 
 ARCHIVE_SUFFIX = ".tar.gz"
 
@@ -41,6 +42,7 @@ def pack_directory(
     destination: Path,
     only_paths: Optional[Iterable[str]] = None,
     excludes=DEFAULT_EXCLUDES,
+    rules: Rules = (),
 ) -> Path:
     """Create a .tar.gz of ``root``, optionally limited to ``only_paths``."""
     root = Path(root)
@@ -49,7 +51,7 @@ def pack_directory(
     if only_paths is not None:
         wanted = set(only_paths)
     else:
-        wanted = set(build_manifest(root, excludes=excludes).files)
+        wanted = set(build_manifest(root, excludes=excludes, rules=rules).files)
 
     with tarfile.open(destination, "w:gz", compresslevel=6) as tar:
         for relpath in sorted(wanted):
@@ -94,13 +96,19 @@ def _safe_members(tar: tarfile.TarFile, dest: Path) -> List[tarfile.TarInfo]:
     return safe
 
 
-def backup_directory(root: Path, backup_root: Path, label: str, keep: int = 10) -> str:
-    """Snapshot ``root`` before it is modified. Returns the archive path."""
+def backup_directory(
+    root: Path, backup_root: Path, label: str, keep: int = 10, rules: Rules = ()
+) -> str:
+    """Snapshot ``root`` before it is modified. Returns the archive path.
+
+    Files left out by ``rules`` are not in the snapshot: a sync using the same
+    rules never touches them.
+    """
     root = Path(root)
     if not root.is_dir():
         return ""
 
-    manifest = build_manifest(root)
+    manifest = build_manifest(root, rules=rules)
     if manifest.is_empty:
         return ""
 
@@ -108,7 +116,7 @@ def backup_directory(root: Path, backup_root: Path, label: str, keep: int = 10) 
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     destination = backup_dir / f"{stamp}{ARCHIVE_SUFFIX}"
-    pack_directory(root, destination)
+    pack_directory(root, destination, rules=rules)
     prune_backups(backup_dir, keep=keep)
     return str(destination)
 
@@ -160,11 +168,21 @@ def apply_archive(
     target_root: Path,
     delete_extraneous: bool = True,
     expected: Optional[Manifest] = None,
+    rules: Rules = (),
+    restoring: bool = False,
 ) -> ApplyResult:
     """Extract an archive over ``target_root``.
 
     Written atomically-ish: files are unpacked to a staging directory first, so a
     corrupt or malicious archive is rejected before the live save is touched.
+
+    Files that never take part in a sync - those matching ``rules`` or
+    :data:`DEFAULT_EXCLUDES` - are neither overwritten nor deleted. They are
+    missing from the archive because they were left out, not because the other
+    device deleted them, and they are not in our backup either.
+
+    ``restoring`` one of our own backups does write everything it holds, since
+    the user may want back a file from before they left it out.
     """
     target_root = Path(target_root)
     target_root.mkdir(parents=True, exist_ok=True)
@@ -190,6 +208,9 @@ def apply_archive(
                     f"archive is missing {len(missing)} expected file(s); refusing to apply"
                 )
 
+        if rules and not restoring:
+            incoming = [path for path in incoming if not is_left_out(path, rules)]
+
         for relpath in incoming:
             source = staging / relpath
             destination = target_root / relpath
@@ -207,6 +228,8 @@ def apply_archive(
                 for filename in filenames:
                     full = Path(dirpath) / filename
                     relpath = str(full.relative_to(target_root)).replace(os.sep, "/")
+                    if is_excluded(relpath, DEFAULT_EXCLUDES) or is_left_out(relpath, rules):
+                        continue
                     if relpath not in keep:
                         try:
                             full.unlink()

@@ -15,6 +15,7 @@ from . import manifest as mf
 from . import paths
 from . import protocol
 from .protocol import PeerUnavailable, ProtocolError
+from .rules import combine, normalise
 
 # What the user picked in the conflict dialog.
 KEEP_LOCAL = "local"
@@ -86,6 +87,15 @@ class SyncEngine:
                 "local_size": local.total_size,
             }
 
+        # Both devices' rules apply, so it is enough to set them on either one.
+        rules = self.provider.rules_for(game_key)
+        try:
+            peer_rules = normalise(remote_meta.get("excludes") or [])
+        except ValueError as exc:
+            raise ProtocolError(f"the other device sent invalid sync rules: {exc}") from exc
+        shared = combine(rules, peer_rules)
+        local, remote = local.without(shared), remote.without(shared)
+
         ancestor = self.store.last_sync_digest(game_key, peer["device_id"])
         decision = mf.decide(local, remote, ancestor)
 
@@ -103,6 +113,9 @@ class SyncEngine:
         payload["remote_prefix"] = remote_meta.get("prefix", "")
         payload["remote_prefix_source"] = remote_meta.get("prefix_source", "")
         payload["remote_platform"] = remote_meta.get("platform", "")
+        payload["rules"] = list(rules)
+        payload["peer_rules"] = list(peer_rules)
+        payload["peer_supports_rules"] = "excludes" in remote_meta
         payload["peer_id"] = peer["device_id"]
         payload["peer_name"] = peer.get("name", "")
         payload["diff"] = mf.diff_manifests(remote, local).to_dict()
@@ -176,11 +189,24 @@ class SyncEngine:
                     )
                 return {**status, "action": "none", "ok": True}
 
+            peer_rules = tuple(status.get("peer_rules") or ())
+            if (
+                action == protocol.DIRECTION_UPLOAD
+                and status.get("rules")
+                and not status.get("peer_supports_rules")
+            ):
+                # An older version would take the files we leave out for deleted
+                # ones, and delete its own copies.
+                raise ProtocolError(
+                    f"Update Local Saves Sync on {peer.get('name') or 'the other device'}: "
+                    "its version cannot leave files out of a sync."
+                )
+
             self._log(f"{game_key}: {action} to/from {peer.get('name')}")
             if action == protocol.DIRECTION_UPLOAD:
-                result = await self.client.upload(peer, game_key)
+                result = await self.client.upload(peer, game_key, peer_rules)
             else:
-                result = await self.client.download(peer, game_key)
+                result = await self.client.download(peer, game_key, peer_rules)
 
             return {
                 **status,

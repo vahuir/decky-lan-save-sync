@@ -5,6 +5,7 @@ import type {
   Backup,
   Game,
   Result,
+  SaveListing,
   Settings,
   Status,
   SyncResult,
@@ -28,13 +29,14 @@ export const setGameAutoSync = callable<
   [game_key: string, auto_sync: boolean],
   Result<{ auto_sync: boolean }>
 >("set_game_auto_sync");
+export const browseSave =
+  callable<[game_key: string, folder: string], Result<SaveListing>>("browse_save");
+/** Replaces every rule for which files are left out of a game's syncs. */
+export const setSyncRules =
+  callable<[game_key: string, rules: string[]], Result<{ rules: string[] }>>("set_sync_rules");
 /** Look one game up on PCGamingWiki, or every unresolved game when key is "". */
 export const lookupOnline =
   callable<[game_key: string], Result<{ resolved: string[] }>>("lookup_online");
-export const browseFolder = callable<
-  [path: string],
-  Result<{ path: string; parent: string; directories: string[] }>
->("browse_folder");
 
 export const startPairing = callable<[], Result<{ pairing: Status["pairing"]; port: number }>>(
   "start_pairing",

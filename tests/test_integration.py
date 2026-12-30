@@ -18,9 +18,10 @@ from savesync import manifest as mf  # noqa: E402
 from savesync import protocol  # noqa: E402
 from savesync.client import SyncClient  # noqa: E402
 from savesync.gamedb import GameDB  # noqa: E402
-from savesync.manifest import DEFAULT_EXCLUDES, build_manifest  # noqa: E402
+from savesync.manifest import build_manifest  # noqa: E402
 from savesync.pairing import PairingManager  # noqa: E402
 from savesync.provider import GameEntry  # noqa: E402
+from savesync.rules import combine  # noqa: E402
 from savesync.server import SyncServer  # noqa: E402
 from savesync.state import Store  # noqa: E402
 from savesync.syncengine import SyncEngine  # noqa: E402
@@ -80,14 +81,16 @@ class StubProvider:
             (g for g in self.list_games(refresh) if g.game_key == game_key), None
         )
 
-    def excludes_for(self, game_key):
-        return DEFAULT_EXCLUDES
+    def rules_for(self, game_key):
+        return tuple(self.store.game(game_key)["excludes"])
 
-    def manifest(self, game_key, refresh=False):
+    def manifest(self, game_key, refresh=False, rules=()):
         entry = self.get(game_key, refresh)
         if entry is None:
             return mf.Manifest()
-        return build_manifest(Path(entry.save_path))
+        return build_manifest(
+            Path(entry.save_path), rules=combine(self.rules_for(game_key), rules)
+        )
 
 
 class Device:
@@ -406,6 +409,83 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
             2,
             f"sync_all swept the game list {self.pc.provider.sweeps} times",
         )
+
+    # -- leaving files out -------------------------------------------------
+
+    async def _with_settings(self):
+        """Both devices share a save but keep different settings."""
+        await self._pair()
+        self.pc.write_save("balatro", "save.jkr", "run")
+        self.pc.write_save("balatro", "video.ini", "4k")
+        self.deck.write_save("balatro", "video.ini", "800p")
+        return self.pc.peer_record(self.deck)
+
+    def _assert_settings_untouched(self):
+        self.assertEqual(self.pc.read_save("balatro", "video.ini"), "4k")
+        self.assertEqual(self.deck.read_save("balatro", "video.ini"), "800p")
+
+    async def _round_trip(self, peer):
+        first = await self.pc.engine.sync_game(peer, "balatro")
+        self.assertEqual(first["action"], protocol.DIRECTION_UPLOAD)
+        self.assertEqual(self.deck.read_save("balatro", "save.jkr"), "run")
+        self._assert_settings_untouched()
+
+        again = await self.pc.engine.sync_game(peer, "balatro")
+        self.assertEqual(again["state"], mf.IN_SYNC)
+
+        self.deck.write_save("balatro", "save.jkr", "deck progress")
+        back = await self.pc.engine.sync_game(peer, "balatro")
+        self.assertEqual(back["action"], protocol.DIRECTION_DOWNLOAD)
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "deck progress")
+        self._assert_settings_untouched()
+
+    async def test_rules_on_the_initiating_device(self):
+        peer = await self._with_settings()
+        self.pc.store.set_game_rules("balatro", ["*.ini"])
+        await self._round_trip(peer)
+
+    async def test_rules_on_the_other_device_count_too(self):
+        peer = await self._with_settings()
+        self.deck.store.set_game_rules("balatro", ["*.ini"])
+        await self._round_trip(peer)
+
+    async def test_either_device_can_start_the_next_sync(self):
+        peer = await self._with_settings()
+        self.pc.store.set_game_rules("balatro", ["*.ini"])
+        await self.pc.engine.sync_game(peer, "balatro")
+
+        self.deck.write_save("balatro", "save.jkr", "deck progress")
+        result = await self.deck.engine.sync_game(self.deck.peer_record(self.pc), "balatro")
+        self.assertEqual(result["action"], protocol.DIRECTION_UPLOAD)
+        self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "deck progress")
+        self._assert_settings_untouched()
+
+    async def test_upload_to_a_version_without_rules_is_refused(self):
+        """It would delete its copy of every file we leave out."""
+        peer = await self._with_settings()
+        self.pc.store.set_game_rules("balatro", ["*.ini"])
+        detail = self.pc.client.remote_manifest_detail
+
+        async def old_version(*args):
+            manifest, envelope = await detail(*args)
+            envelope.pop("excludes")
+            return manifest.without(("*.ini",)), envelope
+
+        self.pc.client.remote_manifest_detail = old_version
+        with self.assertRaises(protocol.ProtocolError):
+            await self.pc.engine.sync_game(peer, "balatro")
+        self._assert_settings_untouched()
+
+    async def test_invalid_rules_header_is_refused(self):
+        import aiohttp
+
+        peer = await self._with_settings()
+        url = f"http://127.0.0.1:{self.deck.port}/api/v1/games/balatro/archive"
+        headers = {"Authorization": f"Bearer {peer['token']}", protocol.HEADER_RULES: "{nope"}
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, data=b"", headers=headers) as response:
+                self.assertEqual(response.status, 400)
+        self._assert_settings_untouched()
 
     async def test_unpair_removes_access(self):
         await self._pair()

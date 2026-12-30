@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .rules import is_left_out
 from .util import sha256_file
 
 #: Never sync these - they are caches, lock files or editor noise.
@@ -93,6 +94,13 @@ class Manifest:
             hasher.update(b"\x00")
         return hasher.hexdigest()
 
+    def without(self, rules: Tuple[str, ...]) -> "Manifest":
+        """This manifest minus the files the given sync rules leave out."""
+        if not rules:
+            return self
+        kept = {p: e for p, e in self.files.items() if not is_left_out(p, rules)}
+        return Manifest(files=kept, root=self.root)
+
     def to_dict(self) -> Dict[str, object]:
         return {
             "files": {path: entry.to_dict() for path, entry in self.files.items()},
@@ -111,7 +119,7 @@ class Manifest:
         return cls(files=files, root=str(data.get("root", "")))
 
 
-def _is_excluded(relpath: str, excludes: Tuple[str, ...]) -> bool:
+def is_excluded(relpath: str, excludes: Tuple[str, ...]) -> bool:
     normalised = relpath.replace(os.sep, "/")
     name = normalised.rsplit("/", 1)[-1]
     for pattern in excludes:
@@ -129,6 +137,7 @@ def build_manifest(
     root: Path,
     excludes: Tuple[str, ...] = DEFAULT_EXCLUDES,
     max_files: int = 50000,
+    rules: Tuple[str, ...] = (),
 ) -> Manifest:
     """Hash every file under ``root``."""
     manifest = Manifest(root=str(root))
@@ -144,7 +153,7 @@ def build_manifest(
                 relpath = str(full.relative_to(root)).replace(os.sep, "/")
             except ValueError:
                 continue
-            if _is_excluded(relpath, excludes):
+            if is_excluded(relpath, excludes) or is_left_out(relpath, rules):
                 continue
             try:
                 stat = full.stat()

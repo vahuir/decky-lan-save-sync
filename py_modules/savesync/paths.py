@@ -22,7 +22,7 @@ import os
 import platform
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -240,6 +240,31 @@ def save_roots(prefix: Optional[Path] = None) -> Dict[str, Path]:
     if prefix is None:
         raise ValueError("a Proton prefix is required to resolve save roots on Linux")
     return prefix_profile_roots(prefix)
+
+
+def is_too_broad(path: Path, roots: Iterable[Path] = ()) -> bool:
+    """Whether a folder holds far more than one game's saves.
+
+    Syncing a whole profile, home directory or Steam library would copy it to
+    the other device and, with deletions mirrored, empty it there.
+    """
+    path = Path(path).resolve()
+    if path.parent == path or (path / "steamapps").is_dir():
+        return True
+
+    homes = {Path.home()}
+    # The Decky backend may run as another user than the one who plays.
+    if len(path.parts) >= 3 and path.parts[1] == "home":
+        homes.add(Path(*path.parts[:3]))
+    protected = [Path(root) for root in roots]
+    for home in homes:
+        protected += [home, home / ".config", home / ".local" / "share", home / "Documents"]
+
+    for root in protected:
+        root = root.resolve()
+        if path == root or path in root.parents:
+            return True
+    return False
 
 
 def expand_template(

@@ -18,6 +18,8 @@ EP_ARCHIVE = f"{API_PREFIX}/games/{{game_key}}/archive"
 HEADER_TOKEN = "Authorization"
 HEADER_DEVICE = "X-SaveSync-Device"
 HEADER_PROTOCOL = "X-SaveSync-Protocol"
+#: JSON list of the sync rules in force, see :mod:`savesync.rules`.
+HEADER_RULES = "X-SaveSync-Rules"
 
 # Sync directions.
 DIRECTION_UPLOAD = "upload"

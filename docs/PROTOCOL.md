@@ -75,6 +75,23 @@ devices produces the same key, which is how the two sides match a game up.
 excludes mtimes: transferring a save changes timestamps on the receiving side,
 and that must not read as a modification on the next comparison.
 
+## Leaving files out
+
+Each device can hold rules for which files of a game to skip (`rules.py`). A sync
+uses the rules of both devices together:
+
+- The manifest response carries the serving device's rules in `excludes`, and its
+  `files` already omit what they match. The field is present even when empty; its
+  absence means a version that predates rules.
+- The initiating device filters both manifests by the combined rules before
+  comparing them.
+- Both archive endpoints accept the combined rules in `X-SaveSync-Rules`, a JSON list
+  of ASCII-escaped strings. The receiver neither overwrites nor deletes a file that
+  matches them, and records its digest without those files.
+
+A device with rules must not upload to a peer without `excludes`: that peer would
+take the skipped files for deleted ones and delete its own.
+
 ## Sync decision
 
 Given the local manifest, the remote manifest and the digest recorded at the
@@ -105,7 +122,8 @@ Received archives are treated as untrusted:
    is applied as well.
 3. The current save folder is archived to `backups/<game>/<timestamp>.tar.gz`.
 4. Files are moved into place; files absent from the archive are removed if
-   *Mirror deletions* is on.
+   *Mirror deletions* is on. Files matching the sync rules, and the caches and logs
+   that never sync, are left alone.
 5. The resulting manifest digest is recorded as the new common ancestor.
 
 A rejected archive leaves the live save exactly as it was.

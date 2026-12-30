@@ -84,6 +84,20 @@ rather stay entirely offline.
 Nothing fetched is redistributed — the cache lives on your device, and
 `data/gamedb.json` stays hand-written.
 
+## Choosing the folder and the files
+
+A game's options on the handheld let you **choose the save folder** when the
+detected one is missing or wrong. On the PC, use *Folder…* next to the game. A
+folder shared by many games, such as your home folder or all of `AppData`, is
+refused.
+
+**Choose what to sync** goes further and leaves out single files, whole folders, or
+names such as `*.ini` — handy to keep different graphics settings on each device.
+What you leave out stays as it is on both: it is not compared, sent, overwritten or
+deleted. The rules of both devices are added together, so setting them on the
+handheld is enough. Both devices need version 0.4.0 or later for this. After
+changing the rules, the next sync may ask once which save to keep.
+
 ## Conflict handling
 
 Every sync records the manifest of what both devices agreed on. Next time, the
@@ -129,8 +143,8 @@ is still included when you sync by hand or use *Sync everything*.
 
 ## Safety
 
-- **Backups before every write.** The save folder is archived before anything
-  overwrites it, and the last 10 snapshots (configurable) are kept per game.
+- **Backups before every write.** The files a sync can change are archived before
+  anything overwrites them, and the last 10 snapshots (configurable) are kept per game.
   Restore any of them from the game's options.
 - **Pairing is explicit.** A short-lived, rate-limited 6-digit code establishes a
   per-device token. Nothing is readable without one.

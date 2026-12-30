@@ -38,6 +38,25 @@ export interface Game {
   candidates: SaveCandidate[];
 }
 
+/** One file or folder inside a save folder. */
+export interface SaveItem {
+  name: string;
+  /** Relative to the save folder, with forward slashes. */
+  path: string;
+  is_folder: boolean;
+  file_count: number;
+  size: number;
+  /** The rule that leaves this item out of syncs, or "". */
+  rule: string;
+}
+
+export interface SaveListing {
+  /** Relative to the save folder; "" is the save folder itself. */
+  folder: string;
+  items: SaveItem[];
+  rules: string[];
+}
+
 export interface Peer {
   device_id: string;
   name: string;

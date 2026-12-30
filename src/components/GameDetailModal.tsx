@@ -4,11 +4,14 @@ import {
   ModalRoot,
   PanelSection,
   PanelSectionRow,
+  showModal,
   ToggleField,
 } from "@decky/ui";
+import { type FileSelectionType, openFilePicker } from "@decky/api";
 import { useEffect, useState } from "react";
 import {
   getBackups,
+  getGames,
   lookupOnline,
   restoreBackup,
   setGameAutoSync,
@@ -17,6 +20,17 @@ import {
 } from "../api";
 import { confidenceLabel, humanSize, relativeTime } from "../format";
 import type { Backup, Game } from "../types";
+import { SyncRulesModal } from "./SyncRulesModal";
+
+/** FileSelectionType.FOLDER; the package only ships it as an ambient const enum. */
+const PICK_FOLDER = 1 as FileSelectionType;
+
+/** Where to start looking: the current folder, else the game's own profile. */
+function pickerStart(game: Game) {
+  if (game.save_path && game.exists) return game.save_path;
+  if (game.prefix) return `${game.prefix}/drive_c/users/steamuser`;
+  return /^\/home\/[^/]+/.exec(game.install_dir)?.[0] ?? "/home/deck";
+}
 
 interface Props {
   game: Game;
@@ -25,7 +39,8 @@ interface Props {
 }
 
 /** Per-game settings: which folder, whether to sync it, and backup recovery. */
-export function GameDetailModal({ game, onChanged, closeModal }: Props) {
+export function GameDetailModal({ game: initial, onChanged, closeModal }: Props) {
+  const [game, setGame] = useState(initial);
   const [enabled, setEnabled] = useState(game.enabled);
   const [autoSync, setAutoSync] = useState(game.auto_sync);
   const [backups, setBackups] = useState<Backup[]>([]);
@@ -53,9 +68,28 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
   const chooseFolder = async (path: string) => {
     setBusy(true);
     const res = await setManualPath(game.game_key, path);
+    if (res.ok) {
+      const games = await getGames(false);
+      const updated = games.ok && games.games.find((g) => g.game_key === game.game_key);
+      if (updated) setGame(updated);
+    }
     setBusy(false);
     setMessage(res.ok ? "Save folder updated." : res.error);
     onChanged();
+  };
+
+  const browse = async () => {
+    let picked: string;
+    try {
+      // Hidden folders matter: native Linux games save under ~/.local or ~/.config.
+      const res = await openFilePicker(
+        PICK_FOLDER, pickerStart(game), false, true, undefined, undefined, true,
+      );
+      picked = res.path;
+    } catch {
+      return; // Closed without choosing.
+    }
+    if (picked) await chooseFolder(picked);
   };
 
   const lookUp = async () => {
@@ -112,6 +146,21 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
           <PanelSectionRow>
             <DialogButton disabled={busy} onClick={lookUp}>
               Look up on PCGamingWiki
+            </DialogButton>
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <DialogButton disabled={busy} onClick={browse}>
+            Choose the save folder…
+          </DialogButton>
+        </PanelSectionRow>
+        {game.is_resolved && game.exists && (
+          <PanelSectionRow>
+            <DialogButton
+              disabled={busy}
+              onClick={() => showModal(<SyncRulesModal game={game} />)}
+            >
+              Choose what to sync…
             </DialogButton>
           </PanelSectionRow>
         )}

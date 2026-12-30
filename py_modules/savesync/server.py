@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import secrets
 import tempfile
 import time
@@ -20,7 +21,7 @@ from typing import Callable, Optional
 
 from aiohttp import web
 
-from . import protocol
+from . import protocol, rules as sync_rules
 from .archive import apply_archive, backup_directory, pack_directory
 from .manifest import Manifest, build_manifest
 from .pairing import PairingManager, generate_token
@@ -226,7 +227,20 @@ class SyncServer:
         payload["prefix"] = entry.prefix
         payload["prefix_source"] = entry.prefix_source
         payload["platform"] = self.store.platform
+        # Also tells the peer that this version understands rules at all.
+        payload["excludes"] = list(self.provider.rules_for(game_key))
         return web.json_response(payload)
+
+    def _rules_for(self, request: web.Request, game_key: str) -> sync_rules.Rules:
+        """Our rules plus the ones the peer sent along."""
+        try:
+            sent = sync_rules.from_header(request.headers.get(protocol.HEADER_RULES, ""))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(
+                text=json.dumps({"error": f"invalid sync rules: {exc}"}),
+                content_type="application/json",
+            ) from exc
+        return sync_rules.combine(self.provider.rules_for(game_key), sent)
 
     async def handle_archive_get(self, request: web.Request) -> web.StreamResponse:
         """Send this device's save folder to the peer."""
@@ -235,6 +249,7 @@ class SyncServer:
         if entry is None or not entry.save_path:
             return web.json_response({"error": "game not found"}, status=404)
 
+        rules = self._rules_for(request, game_key)
         staging = self.work_dir / "outgoing"
         staging.mkdir(parents=True, exist_ok=True)
         bundle = staging / f"{game_key}-{secrets.token_hex(8)}.tar.gz"
@@ -244,8 +259,7 @@ class SyncServer:
                 pack_directory,
                 Path(entry.save_path),
                 bundle,
-                None,
-                self.provider.excludes_for(game_key),
+                rules=rules,
             )
             size = bundle.stat().st_size
             self._log(f"sending {game_key} ({size} bytes)")
@@ -281,6 +295,7 @@ class SyncServer:
         if entry is None or not entry.save_path:
             return web.json_response({"error": "game not found"}, status=404)
 
+        rules = self._rules_for(request, game_key)
         incoming = self.work_dir / "incoming"
         incoming.mkdir(parents=True, exist_ok=True)
         handle = tempfile.NamedTemporaryFile(
@@ -301,6 +316,7 @@ class SyncServer:
                 backup_root,
                 game_key,
                 int(self.store.get_setting("backup_keep", 10)),
+                rules,
             )
 
             result = await asyncio.to_thread(
@@ -308,12 +324,12 @@ class SyncServer:
                 bundle,
                 Path(entry.save_path),
                 bool(self.store.get_setting("delete_extraneous", True)),
-                None,
+                rules=rules,
             )
 
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
-            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False)
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],

@@ -316,6 +316,7 @@ function renderGames() {
         ${renderPathPair(g, st, peer)}
       </div>
       ${label ? `<span class="pill" style="color:${color}">${label}</span>` : ""}
+      <button data-folder="${g.game_key}">Folder…</button>
       <button data-sync="${g.game_key}" ${STATE.activePeer ? "" : "disabled"}>Sync</button>
     </div>`;
   });
@@ -327,6 +328,7 @@ function renderGames() {
         <div class="sub">${escapeHtml(g.unresolved_reason || "No save folder found for this game.")}</div>
       </div>
       <span class="pill" style="color:var(--muted)">Skipped</span>
+      <button data-folder="${g.game_key}">Folder…</button>
     </div>`);
 
   box.innerHTML = rows.concat(extra).join("");
@@ -465,6 +467,34 @@ function promptConflict(game, status) {
   });
 }
 
+function promptFolder(game) {
+  const manual = game.save_source === "manual";
+  const dlg = showDialog(`
+    <h3>Save folder: ${escapeHtml(game.app_name)}</h3>
+    <div class="sub">Paste the full path of the folder on this PC that holds only this game's
+      saves. You can copy it from the address bar of File Explorer.</div>
+    <input type="text" id="folder-path" style="width:100%;margin-top:12px" value="${escapeHtml(game.save_path)}">
+    <div class="sub" id="folder-error" style="margin-top:8px"></div>
+    <div class="actions">
+      ${manual ? '<button id="folder-reset">Use the detected folder</button>' : ""}
+      <button id="folder-cancel">Cancel</button>
+      <button class="primary" id="folder-save">Save</button></div>`);
+  const save = async (path) => {
+    const res = await api.post("/api/manual-path", { game_key: game.game_key, path });
+    if (!res.ok) { $("folder-error").textContent = res.error; return; }
+    dlg.close();
+    await loadGames(true);
+    toast("Save folder updated.");
+    await loadSyncStatus();
+  };
+  $("folder-cancel").onclick = () => dlg.close();
+  $("folder-save").onclick = () => {
+    const path = $("folder-path").value.trim().replace(/^"|"$/g, "");
+    if (path) save(path);
+  };
+  if (manual) $("folder-reset").onclick = () => save("");
+}
+
 // ---------- actions ----------
 
 async function syncGame(gameKey, resolution) {
@@ -525,6 +555,10 @@ document.addEventListener("click", async (event) => {
   if (target.dataset.pair) {
     const device = STATE.status.discovered.find((d) => d.device_id === target.dataset.pair);
     if (device) promptPair(device);
+    return;
+  }
+  if (target.dataset.folder) {
+    promptFolder(STATE.games.find((g) => g.game_key === target.dataset.folder));
     return;
   }
   if (target.dataset.sync) { await syncGame(target.dataset.sync); return; }

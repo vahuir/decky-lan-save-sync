@@ -9,7 +9,6 @@ imports unchanged, so the two devices can never drift apart on protocol.
 """
 
 import asyncio
-import os
 import sys
 import traceback
 from pathlib import Path
@@ -241,12 +240,26 @@ class Plugin:
             return self._error(exc)
 
     async def set_manual_path(self, game_key: str, path: str) -> Dict[str, Any]:
-        expanded = os.path.expanduser(path.strip()) if path else ""
-        if expanded and not Path(expanded).is_dir():
-            return {"ok": False, "error": f"{expanded} is not a folder on this device"}
-        self.store.set_manual_path(game_key, expanded)
-        self.provider.invalidate()
-        return {"ok": True, "game_key": game_key, "path": expanded}
+        try:
+            chosen = await asyncio.to_thread(self.provider.set_manual_path, game_key, path)
+            return {"ok": True, "game_key": game_key, "path": chosen}
+        except (ValueError, OSError) as exc:
+            return self._error(exc)
+
+    async def browse_save(self, game_key: str, folder: str = "") -> Dict[str, Any]:
+        """List one level of a save folder, for choosing what to sync."""
+        try:
+            listing = await asyncio.to_thread(self.provider.browse_save, game_key, folder)
+            return {"ok": True, **listing}
+        except (ValueError, OSError) as exc:
+            return self._error(exc)
+
+    async def set_sync_rules(self, game_key: str, rules: List[str]) -> Dict[str, Any]:
+        """Choose which files of a game are left out of every sync."""
+        try:
+            return {"ok": True, "rules": list(self.provider.set_rules(game_key, rules))}
+        except ValueError as exc:
+            return self._error(exc)
 
     async def set_game_enabled(self, game_key: str, enabled: bool) -> Dict[str, Any]:
         self.store.set_game_enabled(game_key, enabled)
@@ -271,25 +284,6 @@ class Plugin:
             return {"ok": True, "resolved": resolved}
         except Exception as exc:
             decky.logger.error("lookup_online failed: %s", traceback.format_exc())
-            return self._error(exc)
-
-    async def browse_folder(self, path: str) -> Dict[str, Any]:
-        """List subdirectories, so the UI can offer a folder picker."""
-        try:
-            target = Path(os.path.expanduser(path or "/home/deck"))
-            if not target.is_dir():
-                return {"ok": False, "error": f"{target} is not a folder"}
-            entries = sorted(
-                (child.name for child in target.iterdir() if child.is_dir()),
-                key=str.lower,
-            )
-            return {
-                "ok": True,
-                "path": str(target),
-                "parent": str(target.parent),
-                "directories": entries,
-            }
-        except OSError as exc:
             return self._error(exc)
 
     # ------------------------------------------------------------------
@@ -484,7 +478,12 @@ class Plugin:
                 int(self.store.get_setting("backup_keep", 10)),
             )
             result = await asyncio.to_thread(
-                apply_archive, archive, Path(entry.save_path), True, None
+                apply_archive,
+                archive,
+                Path(entry.save_path),
+                True,
+                rules=self.provider.rules_for(game_key),
+                restoring=True,
             )
             self.provider.invalidate()
             return {"ok": True, "written": result.written, "deleted": result.deleted}

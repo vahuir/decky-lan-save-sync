@@ -109,6 +109,14 @@ a manual tap would otherwise interleave writes. Note the `refresh` flag: `list_g
 re-parses shortcuts and re-runs the heuristic for every game, so batch callers sweep once and pass
 `refresh=False` per game.
 
+### Leaving files out of a sync
+
+`rules.py` holds the per-game rules (stored as `excludes` in `state.json`). A sync applies the
+rules of **both** devices, exchanged through the manifest envelope and the `X-SaveSync-Rules`
+header. A skipped file must stay out of the digest *and* be protected in `apply_archive`: with
+deletions mirrored, a file merely missing from the archive gets deleted on the receiver. Matching
+must not depend on the platform.
+
 ### Archive safety
 
 `archive.py` treats incoming tarballs as hostile: unpack to a staging directory beside the target,

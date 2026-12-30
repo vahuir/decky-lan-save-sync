@@ -15,6 +15,7 @@ from . import protocol
 from .archive import apply_archive, backup_directory, pack_directory
 from .manifest import Manifest
 from .protocol import AuthError, PeerUnavailable, ProtocolError
+from .rules import Rules, combine, to_header
 from .version import PROTOCOL_VERSION, VERSION
 
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=None, connect=6, sock_read=120)
@@ -158,8 +159,14 @@ class SyncClient:
         detail = await self.remote_manifest_detail(peer, game_key)
         return detail[0] if detail else None
 
-    async def download(self, peer: Dict[str, Any], game_key: str) -> Dict[str, Any]:
+    @staticmethod
+    def _rules_header(rules: Rules) -> Dict[str, str]:
+        return {protocol.HEADER_RULES: to_header(rules)} if rules else {}
+
+    async def download(self, peer: Dict[str, Any], game_key: str, peer_rules: Rules = ()
+    ) -> Dict[str, Any]:
         """Pull the peer's save and apply it here, after backing ours up."""
+        rules = combine(self.provider.rules_for(game_key), peer_rules)
         entry = await asyncio.to_thread(self.provider.get, game_key)
         if entry is None or not entry.save_path:
             raise ProtocolError(f"{game_key} has no resolved save folder on this device")
@@ -172,7 +179,9 @@ class SyncClient:
 
         try:
             async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
-                async with session.get(url, headers=self._auth_headers(peer)) as response:
+                async with session.get(
+                    url, headers={**self._auth_headers(peer), **self._rules_header(rules)}
+                ) as response:
                     await self._raise_for_status(response)
                     with open(bundle, "wb") as handle:
                         async for chunk in response.content.iter_chunked(1 << 16):
@@ -184,17 +193,18 @@ class SyncClient:
                 self.work_dir / "backups",
                 game_key,
                 int(self.store.get_setting("backup_keep", 10)),
+                rules,
             )
             result = await asyncio.to_thread(
                 apply_archive,
                 bundle,
                 Path(entry.save_path),
                 bool(self.store.get_setting("delete_extraneous", True)),
-                None,
+                rules=rules,
             )
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
-            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False)
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],
@@ -217,8 +227,10 @@ class SyncClient:
             with contextlib.suppress(OSError):
                 bundle.unlink()
 
-    async def upload(self, peer: Dict[str, Any], game_key: str) -> Dict[str, Any]:
+    async def upload(self, peer: Dict[str, Any], game_key: str, peer_rules: Rules = ()
+    ) -> Dict[str, Any]:
         """Push our save to the peer."""
+        rules = combine(self.provider.rules_for(game_key), peer_rules)
         entry = await asyncio.to_thread(self.provider.get, game_key)
         if entry is None or not entry.save_path:
             raise ProtocolError(f"{game_key} has no resolved save folder on this device")
@@ -234,10 +246,9 @@ class SyncClient:
                 pack_directory,
                 Path(entry.save_path),
                 bundle,
-                None,
-                self.provider.excludes_for(game_key),
+                rules=rules,
             )
-            headers = dict(self._auth_headers(peer))
+            headers = {**self._auth_headers(peer), **self._rules_header(rules)}
             headers["Content-Type"] = "application/gzip"
 
             async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
@@ -248,7 +259,7 @@ class SyncClient:
 
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
-            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False)
+            manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],

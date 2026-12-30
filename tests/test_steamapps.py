@@ -259,6 +259,43 @@ class ProviderTests(SteamTree):
         entry = self.provider.get("native", refresh=True)
         self.assertEqual((entry.save_path, entry.save_source), (str(folder), "manual"))
 
+    def test_manual_folder_is_checked_and_forgets_the_last_sync(self):
+        save = self.make_save(self.steamapps / "compatdata" / "10")
+        self.store.record_sync("cloudless", "pc", "digest", "upload")
+        for bad in (save.parent, self.steam, self.root / "missing", Path("relative")):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.provider.set_manual_path("cloudless", str(bad))
+        self.assertEqual(self.store.last_sync_digest("cloudless", "pc"), "digest")
+
+        other = self.root / "other"
+        other.mkdir()
+        self.provider.set_manual_path("cloudless", str(other))
+        self.assertEqual(self.provider.get("cloudless").save_path, str(other))
+        self.assertIsNone(self.store.last_sync_digest("cloudless", "pc"))
+
+        self.provider.set_manual_path("cloudless", "")
+        self.assertEqual(self.provider.get("cloudless").save_path, str(save))
+
+    def test_browsing_a_save_shows_what_is_left_out(self):
+        save = self.make_save(self.steamapps / "compatdata" / "10")
+        (save / "Config").mkdir()
+        (save / "Config" / "video.ini").write_text("1234")
+        (save / "Logs").mkdir()
+        (save / "Logs" / "a.log").write_text("never synced")
+        self.provider.set_rules("cloudless", ["Config\\"])
+
+        listing = self.provider.browse_save("cloudless")
+        self.assertEqual(
+            [(i["path"], i["is_folder"], i["size"], i["rule"]) for i in listing["items"]],
+            [("Config", True, 4, "Config/"), ("slot1.sav", False, 1, "")],
+        )
+        self.assertEqual(listing["rules"], ["Config/"])
+        inside = self.provider.browse_save("cloudless", "Config")
+        self.assertEqual(inside["items"][0]["path"], "Config/video.ini")
+        self.assertEqual(set(self.provider.manifest("cloudless").files), {"slot1.sav"})
+        with self.assertRaises(ValueError):
+            self.provider.browse_save("cloudless", "../..")
+
     def test_lookup_by_app_id_ignores_cloud_games(self):
         self.assertEqual(self.provider.get_steam_app(10).game_key, "cloudless")
         self.assertIsNone(self.provider.get_steam_app(20))

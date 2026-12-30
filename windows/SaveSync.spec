@@ -36,6 +36,7 @@ hiddenimports = [
     "savesync.paths",
     "savesync.protocol",
     "savesync.provider",
+    "savesync.rules",
     "savesync.server",
     "savesync.shortcuts",
     "savesync.state",
