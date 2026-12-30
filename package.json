@@ -10,7 +10,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/danielcamilo1/decky-local-saves-sync.git"
+    "url": "git+https://github.com/vahuir/decky-local-saves-sync.git"
   },
   "keywords": ["decky", "plugin", "steam-deck", "save-sync", "non-steam"],
   "author": "danielcamilo1",

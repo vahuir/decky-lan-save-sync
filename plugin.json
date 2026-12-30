@@ -6,6 +6,6 @@
   "publish": {
     "tags": ["save-sync", "non-steam", "network", "utility"],
     "description": "Sync saves of non-Steam games and Steam games without Steam Cloud between your Steam Deck / handheld and a Windows PC over your local network, the way Steam Cloud does it for Steam games.",
-    "image": "https://raw.githubusercontent.com/danielcamilo1/decky-local-saves-sync/main/assets/banner.png"
+    "image": "https://raw.githubusercontent.com/vahuir/decky-local-saves-sync/main/assets/banner.png"
   }
 }
