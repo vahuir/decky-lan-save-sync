@@ -1,6 +1,6 @@
 {
   "name": "LAN Save Sync",
-  "author": "danielcamilo1",
+  "author": "danielcamilo1, vahuir",
   "flags": ["_root"],
   "api_version": 1,
   "publish": {

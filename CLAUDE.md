@@ -30,12 +30,12 @@ scripts/package_plugin.sh
 # Windows and Mac companion from source
 (cd windows && python -m savesync_win --console)
 
-# Storage (Linux, macOS, Windows), and its zip for Python or Docker
+# Storage (Linux, macOS, Windows), and its source for Python or Docker
 python storage/savesync_storage run
 python scripts/package_storage.py
 pyinstaller storage/Storage.spec --noconfirm
 
-# Build LANSaveSync.app and the storage (Mac only) -> out/*-mac-<arch>.zip
+# Build LANSaveSync.app and the storage (Mac only) -> out/*-mac-<arch>.tar.gz
 PYTHON=.venv/bin/python scripts/package_mac.sh
 
 # Build LANSaveSync.exe (Windows only)
@@ -209,5 +209,7 @@ breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync
   `tests/test_integration.py` stands up two full devices over loopback and moves real saves.
 - `scripts/package_plugin.sh` assembles the zip file-by-file rather than copying the repo; a new
   runtime file (data, module) must be added there or it will not ship.
+- A release has exactly one `.zip`, the plugin. Decky Plugins Extended skips releases with more;
+  everything else ships as `.exe` or `.tar.gz`.
 - Version lives in `py_modules/savesync/version.py` and `package.json`; a `v*` tag triggers the
   release workflow, which publishes both the plugin zip and `LANSaveSync.exe`.

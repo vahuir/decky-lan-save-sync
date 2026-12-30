@@ -12,10 +12,10 @@ handheld or the PC, as usual.
 
 **Windows** — run `LANSaveSync-storage.exe` from a terminal, or double-click it.
 
-**macOS** — unzip `LANSaveSync-storage-mac-arm64.zip` and run `LANSaveSync-storage` from a
+**macOS** — unpack `LANSaveSync-storage-mac-arm64.tar.gz` and run `LANSaveSync-storage` from a
 terminal, or double-click it. See [Mac](../README.md#mac) for the permissions.
 
-**Linux and macOS** — with Python 3.11 or later, from the unpacked `LANSaveSync-storage.zip`
+**Linux and macOS** — with Python 3.11 or later, from the unpacked `LANSaveSync-storage.tar.gz`
 or from this repository:
 
 ```bash

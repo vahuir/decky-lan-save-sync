@@ -13,7 +13,7 @@
     "url": "git+https://github.com/vahuir/decky-lan-save-sync.git"
   },
   "keywords": ["decky", "plugin", "steam-deck", "save-sync", "non-steam"],
-  "author": "danielcamilo1",
+  "author": "danielcamilo1, vahuir",
   "license": "BSD-3-Clause",
   "devDependencies": {
     "@decky/rollup": "^1.0.2",

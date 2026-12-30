@@ -53,7 +53,7 @@ One program on each device, and the storage only if you want it:
 |-------|------------|----------|
 | Steam Deck / Linux handheld | A plugin for [Decky Loader](https://decky.xyz) | `decky-lan-save-sync.zip` |
 | Windows PC | An app in the system tray | `LANSaveSync.exe` |
-| Mac with Apple silicon, macOS 11 or later | An app in the menu bar | `LANSaveSync-mac-arm64.zip` |
+| Mac with Apple silicon, macOS 11 or later | An app in the menu bar | `LANSaveSync-mac-arm64.tar.gz` |
 | A computer that is always on (optional) | The [storage](#storage-that-is-always-on), for Windows, Mac, Linux or Docker | `LANSaveSync-storage…` |
 
 Download them from the [latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest).
@@ -76,7 +76,7 @@ To have it always running, turn on *Start with Windows* in its settings.
 
 ### Mac
 
-Unzip `LANSaveSync-mac-arm64.zip`, move `LANSaveSync.app` to *Applications* and open it.
+Double-click `LANSaveSync-mac-arm64.tar.gz` to unpack it, move `LANSaveSync.app` to *Applications* and open it.
 
 - The app is not signed by a registered developer, so macOS refuses to open it at first. Allow
   it in *System Settings → Privacy & Security*.
