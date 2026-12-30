@@ -151,8 +151,8 @@ export function GamesSection({ status, activePeerId, toast, refreshToken }: Prop
         {games.length === 0 && (
           <PanelSectionRow>
             <div style={{ fontSize: "0.8em", opacity: 0.7 }}>
-              No non-Steam shortcuts found. Add a game to Steam, launch it once so
-              Proton creates its prefix, then refresh.
+              No games without Steam Cloud found. Install one, or add a non-Steam
+              game to Steam, launch it once so Proton creates its prefix, then rescan.
             </div>
           </PanelSectionRow>
         )}

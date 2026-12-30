@@ -2,7 +2,7 @@
 
 This is the one place that knows how the two platforms differ:
 
-* **Linux/SteamOS** - each non-Steam shortcut has its own Proton prefix under
+* **Linux/SteamOS** - each game has its own Proton prefix under
   ``compatdata``; save roots live inside it.
 * **Windows** - the game writes to the real user profile; there is no prefix.
 
@@ -18,21 +18,29 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from . import paths
+from .appinfo import AppInfoReader
 from .paths import find_library_folders
 from .gamedb import GameDB, SaveCandidate, resolve_save_locations
 from .manifest import DEFAULT_EXCLUDES, Manifest, build_manifest
 from .shortcuts import Shortcut, load_shortcuts, resolve_prefix_info
+from .steamapps import SteamApp, load_cloudless_games
 
 CACHE_TTL = 30.0
+
+#: Where a game came from.
+ORIGIN_SHORTCUT = "shortcut"
+ORIGIN_STEAM = "steam"
 
 
 @dataclass
 class GameEntry:
-    """A non-Steam game and the folder we believe holds its saves."""
+    """A game Steam Cloud does not cover, and where we believe it saves."""
 
     game_key: str
     app_name: str
     app_id: int = 0
+    #: "shortcut" for a non-Steam game, "steam" for one without Steam Cloud.
+    origin: str = ORIGIN_SHORTCUT
     save_path: str = ""
     save_source: str = ""
     confidence: float = 0.0
@@ -59,6 +67,7 @@ class GameEntry:
             "game_key": self.game_key,
             "app_name": self.app_name,
             "app_id": self.app_id,
+            "origin": self.origin,
             "save_path": self.save_path,
             "save_source": self.save_source,
             "confidence": self.confidence,
@@ -95,6 +104,7 @@ class GameProvider:
         self.wiki = wiki
         self._wiki_db = None
         self._logger = logger
+        self._appinfo = AppInfoReader(logger=self._log)
         self._cache: List[GameEntry] = []
         self._cache_time = 0.0
         self._steam_root: Optional[Path] = None
@@ -124,10 +134,12 @@ class GameProvider:
             game_key=shortcut.game_key,
             app_name=shortcut.app_name,
             app_id=shortcut.app_id,
+            origin=ORIGIN_STEAM if isinstance(shortcut, SteamApp) else ORIGIN_SHORTCUT,
             enabled=bool(game_state.get("enabled", True)),
             last_play_time=shortcut.last_play_time,
         )
 
+        manual_path = game_state.get("manual_path") or None
         install_dir = shortcut.install_dir
         if install_dir:
             entry.install_dir = str(install_dir)
@@ -136,21 +148,32 @@ class GameProvider:
             roots = paths.windows_profile_roots()
         else:
             resolution = resolve_prefix_info(shortcut, self.steam_root, self._libraries)
-            if resolution.prefix is None:
+            if resolution.prefix is None and manual_path:
+                # The user picked the folder, so it needs no prefix to resolve.
+                # This is the only way to sync a game that runs natively.
+                roots = {}
+            elif resolution.prefix is None:
                 # No usable Proton prefix: either the game has never been
                 # launched here, or its launch options point somewhere we could
                 # not find. Either way there is nothing to sync from this device,
                 # and guessing would be worse than saying so.
                 entry.unresolved_reason = resolution.detail
+                if getattr(shortcut, "has_linux_build", False) and not shortcut.compat_data_path:
+                    entry.unresolved_reason = (
+                        "No Proton prefix found. This game has a Linux version, which "
+                        "saves outside Proton: pick its save folder yourself."
+                    )
                 self._log(f"no prefix for {shortcut.app_name!r}: {resolution.detail}")
                 return entry
-            entry.prefix = str(resolution.prefix)
-            entry.prefix_source = resolution.source
-            if resolution.source == "launch_options":
-                self._log(
-                    f"{shortcut.app_name!r} uses a custom compatdata path: {resolution.prefix}"
-                )
-            roots = paths.prefix_profile_roots(resolution.prefix)
+            else:
+                entry.prefix = str(resolution.prefix)
+                entry.prefix_source = resolution.source
+                if resolution.source == "launch_options":
+                    self._log(
+                        f"{shortcut.app_name!r} uses a custom compatdata path: "
+                        f"{resolution.prefix}"
+                    )
+                roots = paths.prefix_profile_roots(resolution.prefix)
 
         candidates = resolve_save_locations(
             game_name=shortcut.app_name,
@@ -158,7 +181,7 @@ class GameProvider:
             db=self.db,
             roots=roots,
             install_dir=install_dir,
-            manual_override=game_state.get("manual_path") or None,
+            manual_override=manual_path,
             wiki_db=self._wiki_db,
         )
         entry.candidates = candidates
@@ -177,6 +200,19 @@ class GameProvider:
 
         return entry
 
+    def _steam_games(self, root: Optional[Path]) -> List[SteamApp]:
+        """Installed Steam games without Steam Cloud, if the user wants them."""
+        if root is None or not self.store.get_setting("steam_games_enabled", True):
+            return []
+        try:
+            return load_cloudless_games(
+                root, self._libraries or [], self._appinfo, logger=self._log
+            )
+        except Exception as exc:
+            # Undocumented Steam files: never let them hide the shortcuts.
+            self._log(f"could not enumerate Steam games: {exc}")
+            return []
+
     def list_games(self, refresh: bool = False) -> List[GameEntry]:
         now = time.time()
         if not refresh and self._cache and (now - self._cache_time) < CACHE_TTL:
@@ -190,11 +226,13 @@ class GameProvider:
         # rebuilding the index for every shortcut.
         self._wiki_db = self.wiki.as_db() if self.wiki is not None else None
 
-        shortcuts = load_shortcuts(root)
+        # Shortcuts first: on a name clash the first entry with saves wins, and
+        # a game added by hand is the copy the user set up deliberately.
+        shortcuts = [*load_shortcuts(root), *self._steam_games(root)]
         seen: Dict[str, GameEntry] = {}
         for shortcut in shortcuts:
-            # The same game can be added under several Steam users; keep the
-            # entry that actually resolved to save data.
+            # The same game can be added under several Steam users, or be both a
+            # shortcut and a Steam install; keep the one that has save data.
             entry = self._build_entry(shortcut)
             existing = seen.get(entry.game_key)
             if existing is None or (entry.exists and not existing.exists):
@@ -202,12 +240,23 @@ class GameProvider:
 
         self._cache = sorted(seen.values(), key=lambda e: e.app_name.lower())
         self._cache_time = now
-        self._log(f"resolved {len(self._cache)} non-Steam game(s)")
+        self._log(f"resolved {len(self._cache)} game(s) without Steam Cloud")
         return self._cache
 
     def get(self, game_key: str, refresh: bool = False) -> Optional[GameEntry]:
         for entry in self.list_games(refresh=refresh):
             if entry.game_key == game_key:
+                return entry
+        return None
+
+    def get_steam_app(self, app_id: int, refresh: bool = False) -> Optional[GameEntry]:
+        """Find a Steam game by app id.
+
+        By id rather than name, so that launching a Steam game *with* cloud
+        saves never matches a shortcut that happens to share its name.
+        """
+        for entry in self.list_games(refresh=refresh):
+            if entry.origin == ORIGIN_STEAM and entry.app_id == app_id:
                 return entry
         return None
 

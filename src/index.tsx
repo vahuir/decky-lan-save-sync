@@ -7,7 +7,7 @@ import { getStatus, onGameEvent } from "./api";
 import { DeviceSection } from "./components/DeviceSection";
 import { GamesSection } from "./components/GamesSection";
 import { SettingsSection } from "./components/SettingsSection";
-import { registerShortcutLifetime } from "./steam";
+import { registerGameLifetime } from "./steam";
 import type { Status } from "./types";
 
 const EVT_PEERS = "savesync_peers_changed";
@@ -91,10 +91,10 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  // Auto-sync: pull the newest save before a non-Steam game starts, push it
-  // back when the game exits.
-  const unhook = registerShortcutLifetime((appName, running) => {
-    onGameEvent(appName, running).catch((error) =>
+  // Auto-sync: pull the newest save before a game starts, push it back
+  // when it exits. The backend skips games Steam Cloud already covers.
+  const unhook = registerGameLifetime((appName, running, steamAppId) => {
+    onGameEvent(appName, running, steamAppId).catch((error) =>
       console.error("[savesync] auto-sync failed", error),
     );
   });

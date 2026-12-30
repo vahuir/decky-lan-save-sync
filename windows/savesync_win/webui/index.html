@@ -283,7 +283,7 @@ function renderPathPair(game, status, peer) {
     }));
   } else if (status && status.state === "remote_missing") {
     rows.push(`<div class="pathrow"><span class="tag">${escapeHtml(peer ? peer.name : "Other device")}</span>
-      <span class="note">not added as a non-Steam game there</span></div>`);
+      <span class="note">not in that device's game list</span></div>`);
   }
 
   const body = rows.filter(Boolean).join("");
@@ -298,8 +298,8 @@ function renderGames() {
     `${resolved.length} syncable` + (unresolved.length ? ` · ${unresolved.length} without a save folder` : "");
 
   if (!STATE.games.length) {
-    box.innerHTML = `<div class="empty">No non-Steam shortcuts found in Steam.
-      Add a game to Steam as a non-Steam game, then rescan.</div>`;
+    box.innerHTML = `<div class="empty">No games without Steam Cloud found.
+      Install one, or add a non-Steam game to Steam, then rescan.</div>`;
     return;
   }
 
@@ -343,6 +343,7 @@ function renderSettings() {
     check("auto_sync_on_game_close", "Sync when a game closes", "Uploads your save as soon as you quit.") +
     check("auto_sync_on_game_launch", "Sync when a game launches", "Pulls the newest save before you play.") +
     check("discovery_enabled", "Discoverable on this network", "Lets your handheld find this PC.") +
+    check("steam_games_enabled", "Include Steam games without Steam Cloud", "Also syncs installed Steam games that have no cloud saves of their own.") +
     check("delete_extraneous", "Mirror deletions", "Remove local files that no longer exist on the other device.") +
     `<div class="row">
        <div class="grow"><span class="title">This PC's name</span><br>
@@ -534,6 +535,7 @@ document.addEventListener("change", async (event) => {
   if (!key) return;
   await api.post("/api/settings", { [key]: event.target.checked });
   await loadStatus();
+  if (key === "steam_games_enabled") await loadGames(true);
   toast("Setting saved.");
 });
 

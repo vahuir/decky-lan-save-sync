@@ -1,7 +1,7 @@
 {
   "name": "decky-local-saves-sync",
   "version": "0.2.0",
-  "description": "Sync non-Steam game saves between a SteamOS/Linux handheld and a Windows PC over the local network.",
+  "description": "Sync saves of non-Steam games and Steam games without Steam Cloud between a SteamOS/Linux handheld and a Windows PC over the local network.",
   "type": "module",
   "scripts": {
     "build": "rollup -c",

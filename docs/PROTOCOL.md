@@ -56,8 +56,8 @@ Tokens are per-peer, so unpairing one device does not affect the others.
 | `GET`  | `/api/v1/games/{key}/archive` | Stream the save folder as `.tar.gz`. |
 | `POST` | `/api/v1/games/{key}/archive` | Upload a `.tar.gz` and apply it here. |
 
-`{key}` is the slugified game name — the same shortcut name on both devices
-produces the same key, which is how the two sides match a game up.
+`{key}` is the slugified game name — the same shortcut or Steam game name on both
+devices produces the same key, which is how the two sides match a game up.
 
 ## Manifests
 

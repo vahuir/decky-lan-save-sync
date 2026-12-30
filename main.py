@@ -223,6 +223,9 @@ class Plugin:
                 await self.discovery.stop()
                 self.discovery = None
 
+        if "steam_games_enabled" in values:
+            self.provider.invalidate()
+
         return {"ok": True, "settings": self.store.settings}
 
     # ------------------------------------------------------------------
@@ -380,8 +383,13 @@ class Plugin:
             decky.logger.error("sync_all failed: %s", traceback.format_exc())
             return self._error(exc)
 
-    async def on_game_event(self, app_name: str, running: bool) -> Dict[str, Any]:
-        """Called by the frontend when a non-Steam game starts or stops.
+    async def on_game_event(
+        self, app_name: str, running: bool, steam_app_id: int = 0
+    ) -> Dict[str, Any]:
+        """Called by the frontend when a game starts or stops.
+
+        ``steam_app_id`` is 0 for a non-Steam shortcut. For a Steam game it is
+        what identifies it; most turn out to have Steam Cloud and are skipped.
 
         Mirrors Steam Cloud: pull before you play, push when you are done.
         """
@@ -389,8 +397,14 @@ class Plugin:
         if not self.store.get_setting(setting, True):
             return {"ok": True, "skipped": "disabled"}
 
-        game_key = slugify(app_name)
-        entry = await asyncio.to_thread(self.provider.get, game_key, True)
+        if steam_app_id:
+            entry = await asyncio.to_thread(self.provider.get_steam_app, steam_app_id, True)
+            if entry is None:
+                return {"ok": True, "skipped": "Steam Cloud covers this game"}
+            game_key = entry.game_key
+        else:
+            game_key = slugify(app_name)
+            entry = await asyncio.to_thread(self.provider.get, game_key, True)
 
         if (
             entry is not None

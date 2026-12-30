@@ -5,8 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 A Decky Loader plugin (SteamOS/Linux handheld) plus a Windows tray companion that sync
-**non-Steam game** saves over the LAN. Steam Cloud covers Steam games; non-Steam shortcuts
-are the entire point.
+saves over the LAN for the games Steam Cloud does not cover: **non-Steam shortcuts** and
+**installed Steam games without Steam Cloud**.
 
 ## Commands
 
@@ -60,12 +60,22 @@ Understanding this makes the rest of the codebase read easily.
 ### Resolution chain (how a game becomes a syncable folder)
 
 `shortcuts.py` (parse `shortcuts.vdf`, locate the Proton prefix, honouring `STEAM_COMPAT_DATA_PATH`
-in launch options) → `gamedb.py` (curated DB first, then a heuristic scan of the standard save roots)
+in launch options) and `steamapps.py` (installed Steam games without cloud) → `gamedb.py` (curated DB first, then a heuristic scan of the standard save roots)
 → `provider.py` (`GameEntry` list, 30s cache). Everything downstream — server, client, engine —
 works with `GameEntry` and never branches on platform again.
 
 Games are matched across devices by `game_key` = `slugify(shortcut name)`. The same shortcut name
 on both devices must produce the same key; that is the whole matching mechanism.
+
+### Steam games without Steam Cloud
+
+`steamapps.py` yields `SteamApp`, a `Shortcut` subclass, so prefix resolution is shared.
+`appinfo.py` reads Steam's undocumented `appcache` metadata: the old single `appinfo.vdf` and
+the sharded `appinfo/appinfo_XX.vdf` of late-2026 clients (layout reverse-engineered, see its
+docstring). An app that cannot be read is **unknown, never cloudless**: syncing a game Steam
+Cloud also handles means two writers on one save. For the same reason a `ufs` quota counts as
+cloud even when the store does not advertise it. Game start/stop events identify Steam games by
+app id, not by name.
 
 ### When the curated database misses
 

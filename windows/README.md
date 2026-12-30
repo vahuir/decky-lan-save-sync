@@ -2,7 +2,8 @@
 
 The PC half of [decky-local-saves-sync](../README.md). It finds your Steam Deck
 (or any Linux handheld running the Decky plugin) on your local network and syncs
-the save files of non-Steam games between the two.
+the save files of non-Steam games, and of Steam games without Steam Cloud, between
+the two.
 
 ## Install
 

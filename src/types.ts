@@ -15,6 +15,8 @@ export interface Game {
   game_key: string;
   app_name: string;
   app_id: number;
+  /** "steam" is an installed Steam game that has no Steam Cloud support. */
+  origin: "shortcut" | "steam";
   save_path: string;
   save_source: string;
   confidence: number;
@@ -72,6 +74,7 @@ export interface Settings {
   auto_sync_on_game_launch: boolean;
   discovery_enabled: boolean;
   wiki_lookup_enabled: boolean;
+  steam_games_enabled: boolean;
   backup_keep: number;
   delete_extraneous: boolean;
   notify_on_sync: boolean;

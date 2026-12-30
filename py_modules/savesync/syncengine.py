@@ -79,7 +79,8 @@ class SyncEngine:
                 "game_key": game_key,
                 "app_name": local_entry.app_name,
                 "state": "remote_missing",
-                "reason": "The other device does not have this game as a non-Steam shortcut.",
+                "reason": "The other device does not have this game in its list. It needs to be "
+                "a non-Steam shortcut or an installed Steam game without Steam Cloud.",
                 "needs_user_choice": False,
                 "local_files": local.file_count,
                 "local_size": local.total_size,

@@ -6,7 +6,8 @@
  * plugin down with it.
  */
 
-/** Steam's app_type bitmask value for a non-Steam shortcut. */
+/** Steam's app_type bitmask values: a regular game, and a non-Steam shortcut. */
+const APP_TYPE_GAME = 1;
 const APP_TYPE_SHORTCUT = 1073741824;
 
 interface AppOverview {
@@ -40,22 +41,25 @@ function appOverview(appId: number): AppOverview | undefined {
 }
 
 /**
- * Subscribe to non-Steam games starting and stopping.
+ * Subscribe to games starting and stopping.
  *
- * Steam Cloud already handles real Steam titles, so anything that is not a
- * shortcut is ignored.
+ * Steam games are reported with their app id, and the backend decides whether
+ * Steam Cloud already covers them. Shortcuts are reported with 0, since their
+ * id differs per device and only the name identifies them.
  */
-export function registerShortcutLifetime(
-  handler: (appName: string, running: boolean) => void,
+export function registerGameLifetime(
+  handler: (appName: string, running: boolean, steamAppId: number) => void,
 ): () => void {
   try {
     const registration =
       typeof SteamClient !== "undefined"
         ? SteamClient?.GameSessions?.RegisterForAppLifetimeNotifications?.((update) => {
             const overview = appOverview(update.unAppID);
-            if (!overview || overview.app_type !== APP_TYPE_SHORTCUT) return;
+            if (!overview) return;
+            const isShortcut = overview.app_type === APP_TYPE_SHORTCUT;
+            if (!isShortcut && overview.app_type !== APP_TYPE_GAME) return;
             const name = overview.display_name?.trim();
-            if (name) handler(name, update.bRunning);
+            if (name) handler(name, update.bRunning, isShortcut ? 0 : update.unAppID);
           })
         : undefined;
 

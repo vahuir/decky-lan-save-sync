@@ -280,6 +280,8 @@ class SaveSyncApp:
                 self.discovery.send()
         if body:
             self.store.update_settings(body)
+            if "steam_games_enabled" in body:
+                self.provider.invalidate()
         return web.json_response({"ok": True, "settings": self.store.settings})
 
     async def _ui_backups(self, request: web.Request) -> web.Response:

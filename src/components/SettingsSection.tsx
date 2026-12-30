@@ -53,6 +53,14 @@ export function SettingsSection({ status, onChanged }: Props) {
       </PanelSectionRow>
       <PanelSectionRow>
         <ToggleField
+          label="Include Steam games without Steam Cloud"
+          description="Also syncs installed Steam games that have no cloud saves of their own."
+          checked={settings.steam_games_enabled}
+          onChange={(value) => update({ steam_games_enabled: value })}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ToggleField
           label="Mirror deletions"
           description="Remove save files here that no longer exist on the other device."
           checked={settings.delete_extraneous}

@@ -73,6 +73,12 @@ export function GameDetailModal({ game, onChanged, closeModal }: Props) {
         {game.app_name}
       </div>
 
+      {game.origin === "steam" && (
+        <div style={{ fontSize: "0.75em", opacity: 0.6, marginBottom: "10px" }}>
+          Steam game without Steam Cloud
+        </div>
+      )}
+
       <PanelSection title="Save folder">
         <PanelSectionRow>
           <div style={{ fontSize: "0.8em", wordBreak: "break-all", opacity: 0.85 }}>

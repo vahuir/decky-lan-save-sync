@@ -26,6 +26,7 @@ datas = [
 
 hiddenimports = [
     "savesync",
+    "savesync.appinfo",
     "savesync.archive",
     "savesync.client",
     "savesync.discovery",
@@ -38,6 +39,7 @@ hiddenimports = [
     "savesync.server",
     "savesync.shortcuts",
     "savesync.state",
+    "savesync.steamapps",
     "savesync.syncengine",
     "savesync.util",
     "savesync.vdf",

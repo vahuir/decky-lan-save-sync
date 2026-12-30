@@ -1,0 +1,277 @@
+"""Detection of installed Steam games that have no Steam Cloud support."""
+
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
+
+from savesync import appinfo, paths  # noqa: E402
+from savesync.appinfo import AppInfoReader, parse_shard, parse_single, supports_cloud  # noqa: E402
+from savesync.gamedb import GameDB  # noqa: E402
+from savesync.provider import GameProvider  # noqa: E402
+from savesync.state import Store  # noqa: E402
+from savesync.steamapps import load_cloudless_games, load_launch_options  # noqa: E402
+
+CLOUD_UFS = {"quota": 1000000, "maxnumfiles": 10}
+
+
+def app(app_id, name, app_type="Game", advertised=False, ufs=None, oslist="windows"):
+    common = {"name": name, "type": app_type, "oslist": oslist}
+    if advertised:
+        common["category"] = {"category_2": 1, "category_23": 1}
+    tree = {"appid": app_id, "common": common}
+    if ufs is not None:
+        tree["ufs"] = ufs
+    return {"appinfo": tree}
+
+
+APPS = {
+    10: app(10, "Cloudless"),
+    20: app(20, "Cloudy", advertised=True, ufs=CLOUD_UFS),
+    30: app(30, "Quiet Cloud", ufs={"quota": "100000000000", "maxnumfiles": 10}),
+    40: app(40, "Proton", app_type="Tool"),
+    50: app(50, "Native", app_type="game", oslist="windows,linux"),
+}
+
+
+def encode(tree, strings=None):
+    out = b""
+    for key, value in tree.items():
+        if strings is None:
+            name = key.encode() + b"\0"
+        else:
+            if key not in strings:
+                strings.append(key)
+            name = struct.pack("<I", strings.index(key))
+        if isinstance(value, dict):
+            out += b"\x00" + name + encode(value, strings)
+        elif isinstance(value, str):
+            out += b"\x01" + name + value.encode() + b"\0"
+        else:
+            out += b"\x02" + name + struct.pack("<i", value)
+    return out + b"\x08"
+
+
+def build_single(apps, magic):
+    strings = [] if magic == appinfo.MAGIC_V29 else None
+    body = b""
+    for app_id, tree in apps.items():
+        record = b"\0" * 40
+        if magic != appinfo.MAGIC_V27:
+            record += b"\0" * 20
+        record += encode(tree, strings)
+        body += struct.pack("<II", app_id, len(record)) + record
+    body += struct.pack("<I", 0)
+    header = struct.pack("<II", magic, 1)
+    if strings is None:
+        return header + body
+    table = struct.pack("<I", len(strings)) + b"".join(s.encode() + b"\0" for s in strings)
+    return header + struct.pack("<q", len(header) + 8 + len(body)) + body + table
+
+
+def build_shard(apps, suffixes=None):
+    strings, index, data = [], b"", b""
+    for app_id, tree in apps.items():
+        blob = b"\0" * 20 + encode(tree, strings)
+        index += struct.pack("<4I", app_id, len(data), len(blob), 0x40) + b"\0" * 62
+        # Seen on a live install: one record in 5518 carried a country code.
+        index += (suffixes or {}).get(app_id, b"") + b"\0" + b"\0"
+        data += blob
+    table = b"".join(s.encode() + b"\0" for s in strings)
+    header = struct.pack(
+        "<11I", appinfo.MAGIC_SHARDED, 1, 0, 256, len(apps),
+        len(index), len(strings), len(table), len(data), 0, 0,
+    )
+    return header + index + table + data
+
+
+class CloudRuleTests(unittest.TestCase):
+    def check(self, tree):
+        return supports_cloud(tree["appinfo"])
+
+    def test_advertised_or_provisioned_counts_as_cloud(self):
+        self.assertTrue(self.check(APPS[20]))
+        self.assertTrue(self.check(APPS[30]))
+
+    def test_no_cloud_section(self):
+        self.assertFalse(self.check(APPS[10]))
+
+    def test_leftover_section_without_storage_is_not_cloud(self):
+        self.assertFalse(self.check(app(1, "X", ufs={"hidecloudui": 1})))
+        self.assertFalse(self.check(app(1, "X", ufs={"quota": 0, "maxnumfiles": 5})))
+
+
+class FormatTests(unittest.TestCase):
+    def check(self, found):
+        self.assertEqual(set(found), set(APPS))
+        self.assertEqual(found[10].name, "Cloudless")
+        self.assertEqual([a for a in found if not found[a].has_cloud], [10, 40, 50])
+        self.assertEqual(found[40].app_type, "tool")
+        self.assertTrue(found[50].has_linux_build)
+
+    def test_single_file_versions(self):
+        for magic in (appinfo.MAGIC_V27, appinfo.MAGIC_V28, appinfo.MAGIC_V29):
+            with self.subTest(hex(magic)):
+                self.check(parse_single(build_single(APPS, magic), set(APPS)))
+
+    def test_shard(self):
+        self.check(parse_shard(build_shard(APPS), set(APPS)))
+
+    def test_shard_with_variable_length_record(self):
+        self.check(parse_shard(build_shard(APPS, {20: b"JP"}), set(APPS)))
+
+    def test_only_wanted_apps_are_returned(self):
+        self.assertEqual(set(parse_shard(build_shard(APPS), {10, 999})), {10})
+
+    def test_stub_without_details_is_unknown(self):
+        self.assertEqual(parse_shard(build_shard({7: {"appinfo": {"appid": 7}}}), {7}), {})
+
+    def test_damaged_shard_is_rejected(self):
+        with self.assertRaises(appinfo.AppInfoError):
+            parse_shard(build_shard(APPS)[:-5], set(APPS))
+
+
+class SteamTree(unittest.TestCase):
+    """A fake Steam install with every app in APPS installed."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.steam = self.root / "steam"
+        self.steamapps = self.steam / "steamapps"
+        self.steamapps.mkdir(parents=True)
+        for app_id, tree in APPS.items():
+            self.install(app_id, tree["appinfo"]["common"]["name"])
+        self.shard = self.steam / "appcache" / "appinfo" / "appinfo_00.vdf"
+        self.shard.parent.mkdir(parents=True)
+        self.shard.write_bytes(build_shard(APPS))
+        self.logs = []
+
+    def install(self, app_id, name):
+        (self.steamapps / f"appmanifest_{app_id}.acf").write_text(
+            f'"AppState"\n{{\n"appid" "{app_id}"\n"name" "{name}"\n'
+            f'"installdir" "{name}"\n"LastPlayed" "5"\n}}\n',
+            encoding="utf-8",
+        )
+
+    def write_launch_options(self, user, app_id, options, played):
+        config = self.steam / "userdata" / user / "config"
+        config.mkdir(parents=True)
+        escaped = options.replace("\\", "\\\\").replace('"', '\\"')
+        (config / "localconfig.vdf").write_text(
+            '"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { '
+            f'"{app_id}" {{ "LastPlayed" "{played}" "LaunchOptions" "{escaped}" }}'
+            " } } } } }",
+            encoding="utf-8",
+        )
+
+    def games(self, reader=None):
+        reader = reader or AppInfoReader(self.logs.append)
+        return load_cloudless_games(self.steam, [self.steam], reader, self.logs.append)
+
+
+class EnumerationTests(SteamTree):
+    def test_only_games_without_cloud(self):
+        games = self.games()
+        self.assertEqual([g.app_id for g in games], [10, 50])
+        self.assertEqual(games[0].install_dir, self.steamapps / "common" / "Cloudless")
+
+    def test_unknown_app_is_left_alone(self):
+        self.install(99, "Mystery")
+        self.assertNotIn(99, [g.app_id for g in self.games()])
+        self.assertTrue(any("Mystery" in line for line in self.logs))
+
+    def test_missing_or_corrupt_metadata_yields_nothing(self):
+        self.shard.write_bytes(b"garbage")
+        self.assertEqual(self.games(), [])
+        self.shard.unlink()
+        self.assertEqual(self.games(), [])
+
+    def test_old_single_file(self):
+        self.shard.unlink()
+        (self.steam / "appcache" / "appinfo.vdf").write_bytes(
+            build_single(APPS, appinfo.MAGIC_V29)
+        )
+        self.assertEqual([g.app_id for g in self.games()], [10, 50])
+
+    def test_reader_notices_changes(self):
+        reader = AppInfoReader()
+        self.assertEqual(len(self.games(reader)), 2)
+        self.shard.write_bytes(build_shard({**APPS, 10: app(10, "Cloudless", ufs=CLOUD_UFS)}))
+        self.assertEqual([g.app_id for g in self.games(reader)], [50])
+
+    def test_launch_options_of_the_latest_player_win(self):
+        self.write_launch_options("111", 10, "NEW=1 %command%", played=9)
+        self.write_launch_options("222", 10, "OLD=1 %command%", played=3)
+        self.assertEqual(load_launch_options(self.steam), {10: "NEW=1 %command%"})
+
+
+class ProviderTests(SteamTree):
+    """The Linux side, where a Steam game lives in its own prefix."""
+
+    def setUp(self):
+        super().setUp()
+        for target in (
+            mock.patch.object(paths, "IS_WINDOWS", False),
+            mock.patch.object(paths, "find_steam_root", lambda: self.steam),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+        self.store = Store(self.root / "state.json", "linux")
+        self.provider = GameProvider(self.store, GameDB(), logger=self.logs.append)
+
+    def make_save(self, compat_dir):
+        save = compat_dir / "pfx/drive_c/users/steamuser/AppData/Roaming/Cloudless"
+        save.mkdir(parents=True)
+        (save / "slot1.sav").write_text("x")
+        return save
+
+    def test_resolves_save_in_the_games_prefix(self):
+        save = self.make_save(self.steamapps / "compatdata" / "10")
+        entry = self.provider.get("cloudless")
+        self.assertEqual((entry.origin, entry.save_path), ("steam", str(save)))
+        self.assertEqual(entry.to_dict()["origin"], "steam")
+
+    def test_honours_a_redirected_prefix(self):
+        self.make_save(self.steamapps / "compatdata" / "10")
+        moved = self.root / "moved"
+        save = self.make_save(moved)
+        self.write_launch_options(
+            "111", 10, f'STEAM_COMPAT_DATA_PATH="{moved.as_posix()}" %command%', played=1
+        )
+        entry = self.provider.get("cloudless")
+        self.assertEqual(entry.prefix_source, "launch_options")
+        self.assertEqual(Path(entry.save_path), save)
+
+    def test_native_game_explains_itself_and_accepts_a_manual_folder(self):
+        entry = self.provider.get("native")
+        self.assertFalse(entry.is_resolved)
+        self.assertIn("Linux version", entry.unresolved_reason)
+
+        folder = self.root / "native-saves"
+        folder.mkdir()
+        self.store.set_manual_path("native", str(folder))
+        entry = self.provider.get("native", refresh=True)
+        self.assertEqual((entry.save_path, entry.save_source), (str(folder), "manual"))
+
+    def test_lookup_by_app_id_ignores_cloud_games(self):
+        self.assertEqual(self.provider.get_steam_app(10).game_key, "cloudless")
+        self.assertIsNone(self.provider.get_steam_app(20))
+
+    def test_can_be_turned_off(self):
+        self.store.set_setting("steam_games_enabled", False)
+        self.assertEqual(self.provider.list_games(), [])
+
+    def test_failure_does_not_hide_shortcuts(self):
+        with mock.patch("savesync.provider.load_cloudless_games", side_effect=RuntimeError("x")):
+            self.assertEqual(self.provider.list_games(), [])
+        self.assertTrue(any("could not enumerate" in line for line in self.logs))
+
+
+if __name__ == "__main__":
+    unittest.main()

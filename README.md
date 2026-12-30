@@ -1,11 +1,11 @@
 # Local Saves Sync
 
-Sync the save files of **non-Steam games** between a SteamOS/Linux handheld and
-a Windows PC, over your local network.
+Sync the save files of **non-Steam games**, and of **Steam games without Steam
+Cloud**, between a SteamOS/Linux handheld and a Windows PC, over your local network.
 
-Steam Cloud already does this for Steam games. It does nothing for the Epic, GOG,
-itch.io and emulator titles you added to Steam as non-Steam shortcuts — those
-saves stay on whichever device you happened to play on. This project fills that
+Steam Cloud already does this for the Steam games that support it. It does nothing for the Epic, GOG,
+itch.io and emulator titles you added to Steam as non-Steam shortcuts,
+nor for Steam games whose developer never enabled it — those saves stay on whichever device you happened to play on. This project fills that
 gap, and tries to feel like Steam Cloud while doing it: pair once, then your
 saves follow you between the couch and the desk, with a conflict dialog when
 both sides changed.
@@ -47,6 +47,21 @@ resolves it against its own idea of a profile:
 Games that are not in the database are found by scanning the prefix for a folder
 matching the shortcut's name, skipping caches, logs and crash dumps. Anything
 still unresolved can be pointed at the right folder by hand.
+
+## Steam games without Steam Cloud
+
+Installed Steam games are checked against the metadata the Steam client keeps on
+disk. A game is included only when that metadata says it has no cloud storage at
+all; a game with Steam Cloud, or one Steam has no information about, is left
+alone. That also leaves out the few games that have cloud storage but do not
+advertise it on their store page.
+
+The game must be installed on both devices (or be a non-Steam shortcut with the
+same name on one of them). Games running their native Linux version save outside
+Proton, so their folder has to be picked by hand. The save folder is often a
+guess, and for online games it may hold only settings or caches, so check it and
+turn off *Sync this game* where there is nothing worth syncing. The whole feature
+can be turned off with *Include Steam games without Steam Cloud*.
 
 ## Games the database has never heard of
 

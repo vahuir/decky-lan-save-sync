@@ -59,5 +59,8 @@ export const getBackups =
 export const restoreBackup =
   callable<[game_key: string, backup_path: string], Result<{ written: number }>>("restore_backup");
 
-export const onGameEvent =
-  callable<[app_name: string, running: boolean], Result<{}>>("on_game_event");
+/** steam_app_id is 0 for a non-Steam shortcut. */
+export const onGameEvent = callable<
+  [app_name: string, running: boolean, steam_app_id: number],
+  Result<{}>
+>("on_game_event");
