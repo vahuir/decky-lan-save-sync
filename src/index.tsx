@@ -100,8 +100,8 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  // Auto-sync: pull the newest save before a game starts, push it back
-  // when it exits. The backend skips games Steam Cloud already covers.
+  // Auto-sync: send the save when a game exits. Starts are reported too, so that
+  // an open game is left alone. The backend skips games Steam Cloud covers.
   void reportSteamState();
   const unhook = registerGameLifetime((appName, running, steamAppId) => {
     onGameEvent(appName, running, steamAppId).catch((error) =>

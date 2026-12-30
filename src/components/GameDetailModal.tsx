@@ -202,7 +202,7 @@ export function GameDetailModal({ game: initial, onChanged, closeModal }: Props)
         <PanelSectionRow>
           <ToggleField
             label="Sync automatically"
-            description="When this game launches and closes, as set in Settings. Turn off to sync it only by hand."
+            description="When this game closes or a device connects, as set in Settings. Turn off to sync it only by hand."
             checked={enabled && autoSync}
             onChange={toggleAutoSync}
             disabled={busy || !enabled}

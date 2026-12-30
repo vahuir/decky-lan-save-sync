@@ -856,15 +856,14 @@ class SeveralDevicesTests(unittest.IsolatedAsyncioTestCase):
         await self.sync(self.deck)
         self.assertSaves("v2", "v2", "v2")
 
-    async def test_launching_a_game_still_gets_the_newest_save(self):
+    async def test_nothing_arrives_while_the_game_is_open_here(self):
         await self.start_in_step()
         self.write(self.pc, "v2")
         self.deck.store.running_games = {"balatro"}
-        result = await self.sync(self.deck, self.pc, automatic=True, launching=True)
-        self.assertEqual(result, {"pc": "download"})
-        self.pc.store.running_games = {"balatro"}
-        result = await self.sync(self.deck, self.pc, automatic=True, launching=True)
-        self.assertEqual(result, {"pc": "open"})
+        self.assertEqual(await self.sync(self.deck, self.pc, automatic=True), {"pc": "open"})
+        self.assertSaves("v1", "v2", "v1")
+        self.deck.store.running_games = set()
+        self.assertEqual(await self.sync(self.deck, self.pc, automatic=True), {"pc": "download"})
 
     async def test_a_game_opened_after_asking_is_not_overwritten(self):
         await self.start_in_step()

@@ -66,7 +66,7 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
             peers = self.plugin.engine.sync_everywhere.await_args.args[0]
             self.assertEqual({peer["device_id"] for peer in peers}, {"pc", "laptop"})
 
-    async def test_opted_out_game_is_skipped_on_launch_and_close(self):
+    async def test_opted_out_game_is_skipped_either_way(self):
         await self.plugin.set_game_auto_sync("game", False)
         for running in (True, False):
             for steam_app_id in (0, 10):
@@ -81,7 +81,7 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.engine.sync_everywhere.assert_awaited_once()
 
     async def test_open_games_are_tracked_whatever_the_settings(self):
-        self.plugin.store.set_setting("auto_sync_on_game_launch", False)
+        self.plugin.store.set_setting("auto_sync_on_game_close", False)
         running = lambda: self.plugin.store.running_games  # noqa: E731
         await self.plugin.on_game_event("Game", True, 10)
         self.assertEqual(running(), {"game"})
@@ -92,11 +92,12 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.set_running_games([{"name": "Other Game", "steam_app_id": 0}])
         self.assertEqual(running(), {"other-game"})
 
-    async def test_launch_and_close_are_told_apart(self):
-        for running in (True, False):
-            await self.plugin.on_game_event("Game", running)
-            options = self.plugin.engine.sync_everywhere.await_args.kwargs
-            self.assertEqual(options, {"automatic": True, "launching": running})
+    async def test_only_closing_a_game_syncs_it(self):
+        await self.plugin.on_game_event("Game", True)
+        self.plugin.engine.sync_everywhere.assert_not_awaited()
+        self.assertEqual(self.plugin.store.running_games, {"game"})
+        await self.plugin.on_game_event("Game", False)
+        self.plugin.engine.sync_everywhere.assert_awaited_once()
 
     async def test_launching_over_another_users_save_does_not_send_it(self):
         self.plugin.provider.note_opened.return_value = True

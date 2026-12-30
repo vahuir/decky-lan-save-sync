@@ -27,7 +27,6 @@ MAX_HELD = 40
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "port": DEFAULT_PORT,
     "auto_sync_on_game_close": True,
-    "auto_sync_on_game_launch": True,
     "auto_sync_on_connect": True,
     "discovery_enabled": True,
     "wiki_lookup_enabled": True,

@@ -1,32 +1,65 @@
 # LAN Save Sync
 
-Keep the saves of your **non-Steam games**, and of **Steam games without Steam Cloud**, the
-same on all your devices: a Steam Deck or another Linux handheld, Windows PCs and Macs. They
-talk to each other directly over your home network (LAN), with no account and no server on
-the Internet.
+Play on your Steam Deck, carry on from your PC, and find your game where you left it. LAN Save
+Sync copies saves between your devices over your home network (LAN), for the games Steam Cloud
+does not cover:
 
-Steam Cloud does this only for the Steam games that support it. The Epic, GOG, itch.io and
-emulator titles you added to Steam are left out, and so are the Steam games whose developer
-never enabled it. LAN Save Sync fills that gap: pair your devices once, and your saves follow
-you from the couch to the desk. If two devices changed the same save, you choose which to keep.
+- **Non-Steam games** you added to Steam: Epic, GOG, itch.io, emulators…
+- **Steam games without Steam Cloud**, because their developer never enabled it.
+
+It works on the Steam Deck and other Linux handhelds, on Windows and on Mac. There is no account,
+and your saves never leave your network.
 
 > This project was called **Local Saves Sync** up to version 0.6.0.
 > See [Coming from Local Saves Sync](#coming-from-local-saves-sync).
 
+## How it works
+
+Every device you play on runs LAN Save Sync, and you pair them once. From then on:
+
+1. **You close a game**, and its save goes to the other devices that are on.
+2. **A device that was off is turned on**, and it gets what it missed, from any device that is on
+   and has it.
+3. **If two devices played separately**, so neither save continues the other, nothing is
+   overwritten. You choose which one to keep.
+
+For a save to travel, the device that has it and the one that needs it must be on at the same
+time. If yours rarely are, add the optional **storage**: a small program for a computer that is
+always on. It plays nothing. It keeps the newest version of every save and hands it to each
+device as it connects.
+
+```
+Without storage                       With storage
+
+Steam Deck <------> PC                Steam Deck ---+
+                                                    |
+Both have to be on                    PC -----------+---> storage (always on)
+at the same time.                                   |
+                                      Mac ----------+
+
+                                      Each one syncs when it is on.
+```
+
+**Before you play on a device you have just turned on, give it about a minute.** Saves are not
+fetched at the moment you launch a game, and one that is already open is left alone until you
+close it. To be sure, press *Sync everything* first.
+
 ## What to install
 
-| Device | What it runs | Download |
-|--------|--------------|----------|
-| Steam Deck / Linux handheld | A [Decky Loader](https://decky.xyz) plugin | `decky-lan-save-sync.zip` |
+One program on each device, and the storage only if you want it:
+
+| Where | What it is | Download |
+|-------|------------|----------|
+| Steam Deck / Linux handheld | A plugin for [Decky Loader](https://decky.xyz) | `decky-lan-save-sync.zip` |
 | Windows PC | An app in the system tray | `LANSaveSync.exe` |
 | Mac with Apple silicon, macOS 11 or later | An app in the menu bar | `LANSaveSync-mac-arm64.zip` |
-| A computer that is always on (optional) | The [storage](#storage-that-is-always-on) | `LANSaveSync-storage…` |
+| A computer that is always on (optional) | The [storage](#storage-that-is-always-on), for Windows, Mac, Linux or Docker | `LANSaveSync-storage…` |
 
-Everything is in the [latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest),
-with checksums in `SHA256SUMS.txt`.
+Download them from the [latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest).
+`SHA256SUMS.txt` has their checksums.
 
-You need at least two devices, on the same network. Version 0.6 does not sync with earlier
-ones, so update all of them together.
+All your devices have to be on the same network, and all of them on version 0.6 or later: it does
+not sync with earlier ones.
 
 ### Steam Deck / Linux handheld
 
@@ -58,27 +91,31 @@ To have it always running, turn on *Start when you sign in* in its settings.
 2. On the other, pick the first one from the list and enter the 6-digit code. It is valid for
    3 minutes.
 
-With more than two devices, pair each one with the others, or all of them with the storage.
+With more than two devices:
 
-## How syncing works
+- **Without storage**, pair each one with all the others.
+- **With storage**, pairing each one with the storage is enough. It shows its code with
+  `LANSaveSync-storage pair`.
 
-Saves sync on their own:
+The first time two devices meet, a game that already has a different save on each is a
+[conflict](#conflicts): choose the one to keep.
 
-| When | Where |
-|------|-------|
-| A paired device appears on the network | Every device |
-| You close a game | Handheld, Windows and Mac |
-| You launch a game, to get the newest save first | Handheld only |
+## Syncing in detail
 
-You can also sync one game, or everything, by hand from any device. Each of these can be
-turned off in the settings, and for a single game with *Sync automatically* on the handheld or
-*Auto* on the PC or Mac. Turning off *Sync this game* on any device stops that game from being synced
-with it at all.
+Saves sync on their own at two moments:
+
+| When | Setting |
+|------|---------|
+| You close a game | *Sync when a game closes* |
+| A paired device appears on the network | *Sync when a device connects* |
+
+Both can be turned off, and for a single game with *Sync automatically* on the handheld or *Auto*
+on the PC or Mac. You can always sync one game, or everything, by hand. Turning off *Sync this
+game* on a device leaves that game out of every sync with it.
 
 Every sync covers all the paired devices that are on. First each one reports which games it
 has open and which version of each save it has. A game that is open anywhere waits until it is
-closed. Then the newest version goes to all the others. A device that is off catches up the
-next time it connects.
+closed. Then the newest version goes to all the others.
 
 On Windows and Mac, a game counts as open while a program from its install folder is running.
 
@@ -95,8 +132,7 @@ with every other, and compares contents, not timestamps:
 | **changed** | **changed** | **conflict: you choose** |
 
 In a conflict nothing changes on any device until you pick a version. You see them side by
-side, with their dates and number of files. The first sync of a game that already has different
-saves on two devices is a conflict too.
+side, with their dates and number of files.
 
 ## Which games are found
 
@@ -163,9 +199,9 @@ playing over it, it is never taken for a newer version of their own save.
 
 ## Storage that is always on
 
-Two devices can only sync while both are on. To avoid that, run the storage on a computer that
+With the storage, your devices no longer need to be on at the same time. Run it on a computer that
 stays on, with Linux, macOS, Windows or Docker. It needs no games and no Steam. It keeps the
-newest version of every save, plus the last 30, and hands them out as devices connect.
+newest version of every save, plus the last 30, and hands the newest out as devices connect.
 
 Pair each device with it like with any other: `LANSaveSync-storage pair` shows the code.
 [How to install and use it](storage/README.md).

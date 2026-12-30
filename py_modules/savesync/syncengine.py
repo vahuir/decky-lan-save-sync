@@ -507,7 +507,6 @@ class SyncEngine:
         resolution: Optional[str] = None,
         resolution_peer: str = "",
         automatic: bool = False,
-        launching: bool = False,
     ) -> List[Dict[str, Any]]:
         """Sync one game with every device, so that all end up on the same save.
 
@@ -515,13 +514,10 @@ class SyncEngine:
         version, or the one ``resolution_peer`` has. Returns one
         outcome per device, with state ``offline`` for those that do not answer.
 
-        Nothing happens while the game is open somewhere. ``launching`` is for
-        the device just starting it, which still has to get the newest save.
+        Nothing happens while the game is open somewhere.
         """
         reachable, offline = await self._split_reachable(peers)
         opened = (await self._ask_open_games(reachable)).get(game_key, [])
-        if launching:
-            opened = [device for device in opened if device != "this device"]
         if opened:
             held = {"game_key": game_key, **self._open_status(opened), "action": "none", "ok": False}
             outcomes = [self._with_peer(held, peer) for peer in reachable]

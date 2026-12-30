@@ -481,17 +481,17 @@ class Plugin:
             return self._error(exc)
 
     async def _opened(self, app_name: str, steam_app_id: int):
-        """The game Steam says was opened, and whether another user had it before.
+        """The game Steam says was opened, now noted as the signed-in user's.
 
         ``None`` if Steam Cloud covers it or it is not one we know.
         """
         entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id)
         if entry is None:
-            return None, False
+            return None
         changed = await asyncio.to_thread(self.provider.note_opened, entry)
         if changed or entry.other_user:
             entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id, True)
-        return entry, changed
+        return entry
 
     async def set_steam_user(self, steam_id: str) -> Dict[str, Any]:
         """Who Steam's own interface says is signed in."""
@@ -506,7 +506,7 @@ class Plugin:
         """
         keys = set()
         for game in games:
-            entry, _ = await self._opened(str(game["name"]), int(game.get("steam_app_id") or 0))
+            entry = await self._opened(str(game["name"]), int(game.get("steam_app_id") or 0))
             if entry:
                 keys.add(entry.game_key)
         self.store.running_games = keys
@@ -520,24 +520,21 @@ class Plugin:
         ``steam_app_id`` is 0 for a non-Steam shortcut. For a Steam game it is
         what identifies it; most turn out to have Steam Cloud and are skipped.
 
-        Mirrors Steam Cloud: pull before you play, push when you are done.
+        Only a stop syncs. By the time we hear of a start the game is already
+        loading, and a save that arrived then could be missed and overwritten.
         """
         # Whatever the settings: other devices need to know what is open here.
-        new_player = False
         if running:
-            entry, new_player = await self._opened(app_name, steam_app_id)
+            entry = await self._opened(app_name, steam_app_id)
             if entry:
                 self.store.running_games.add(entry.game_key)
-        else:
-            entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id)
-            if entry:
-                self.store.running_games.discard(entry.game_key)
+            return {"ok": True, "skipped": "syncs once it is closed"}
+        entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id)
+        if entry:
+            self.store.running_games.discard(entry.game_key)
 
-        setting = "auto_sync_on_game_launch" if running else "auto_sync_on_game_close"
-        if not self.store.get_setting(setting, True):
+        if not self.store.get_setting("auto_sync_on_game_close", True):
             return {"ok": True, "skipped": "disabled"}
-        if new_player:
-            return {"ok": True, "skipped": "the save here was another Steam user's until now"}
 
         entry = await asyncio.to_thread(self.provider.find, app_name, steam_app_id, True)
         if entry is None:
@@ -564,7 +561,7 @@ class Plugin:
 
         # Devices that are simply not around right now come back as "offline".
         results = await self.engine.sync_everywhere(
-            self._live_peers(), game_key, automatic=True, launching=running
+            self._live_peers(), game_key, automatic=True
         )
         await self._announce(results, game_key, entry.app_name)
         return {"ok": True, "game_key": game_key, "results": results}

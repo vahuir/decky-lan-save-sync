@@ -105,7 +105,6 @@ export interface PairingSession {
 export interface Settings {
   port: number;
   auto_sync_on_game_close: boolean;
-  auto_sync_on_game_launch: boolean;
   auto_sync_on_connect: boolean;
   discovery_enabled: boolean;
   wiki_lookup_enabled: boolean;
