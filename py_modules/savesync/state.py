@@ -15,11 +15,14 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set
 
+from . import rules as sync_rules
+from .manifest import Manifest
 from .tls import Identity, is_fingerprint
+from .versions import Versions
 
 DEFAULT_PORT = 42137
 
@@ -73,6 +76,7 @@ class Store:
         self.running_games: Set[str] = set()
         #: Saves being transferred: how many readers, or -1 while written.
         self._transfers: Dict[str, int] = {}
+        self._versions = Versions(self.path.parent / "versions")
         self._identity: Optional[Identity] = None
         self.load()
 
@@ -292,11 +296,16 @@ class Store:
                     "enabled": True,
                     "auto_sync": True,
                     "last_sync": {},
-                    "excludes": [],
                 },
             )
             entry.setdefault("last_sync", {})
-            entry.setdefault("excludes", [])
+            if "rules" not in entry:
+                # Up to 0.6 each device had its own list.
+                with suppress(ValueError):
+                    old = sync_rules.normalise(entry.get("excludes") or [])
+                    entry["rules"] = sync_rules.write_book(sync_rules.edited({}, old))
+                entry.setdefault("rules", [])
+                entry.pop("excludes", None)
             if "held" not in entry:
                 synced = sorted(entry["last_sync"].values(), key=lambda r: r.get("timestamp", 0))
                 entry["held"] = list(dict.fromkeys(r["digest"] for r in synced if r.get("digest")))
@@ -378,7 +387,7 @@ class Store:
         """Give a game the choices of another, but none of its history."""
         with self._lock:
             game = self.game(game_key)
-            for field in ("manual_path", "enabled", "auto_sync", "excludes"):
+            for field in ("manual_path", "enabled", "auto_sync", "rules"):
                 if field in source:
                     game[field] = source[field]
             self.save()
@@ -393,14 +402,49 @@ class Store:
             self.game(game_key)["auto_sync"] = bool(auto_sync)
             self.save()
 
-    def set_game_rules(self, game_key: str, rules: Iterable[str]) -> None:
+    # Which files a game leaves out. Change them through ``exclusions``.
+
+    def rule_book(self, game_key: str) -> sync_rules.Book:
         with self._lock:
-            self.game(game_key)["excludes"] = list(rules)
+            return sync_rules.read_book(self.game(game_key)["rules"])
+
+    def rules(self, game_key: str) -> sync_rules.Rules:
+        return sync_rules.in_force(self.rule_book(game_key))
+
+    def set_rule_book(self, game_key: str, book: sync_rules.Book, uncovered: bool) -> None:
+        """Change what is left out, and the names of the past versions with it.
+
+        ``uncovered`` says that files here that did not count now do. No past
+        version knows of them, so none can tell whose are the good ones.
+        """
+        with self._lock:
+            before = self.rules(game_key)
+            game = self.game(game_key)
+            game["rules"] = sync_rules.write_book(book)
+            after = sync_rules.in_force(book)
+            if before != after:
+                notes = [*game["last_sync"].values(), *game.get("ahead", {}).values()]
+                if uncovered:
+                    game["held"] = []
+                    for note in notes:
+                        note["digest"] = ""
+                else:
+                    names = self._versions.leave_out(game_key, after)
+                    held = [names.get(digest, digest) for digest in game["held"]]
+                    # Versions that only differed in those files are now one.
+                    game["held"] = list(dict.fromkeys(reversed(held)))[::-1]
+                    for note in notes:
+                        note["digest"] = names.get(note["digest"], note["digest"])
             self.save()
+
+    def saw_version(self, game_key: str, manifest: Manifest) -> None:
+        """Note the files of a version, in case it becomes part of the history."""
+        with self._lock:
+            self._versions.saw(game_key, manifest)
 
     def last_sync_digest(self, game_key: str, peer_id: str) -> Optional[str]:
         record = self.game(game_key)["last_sync"].get(peer_id)
-        return record.get("digest") if record else None
+        return (record.get("digest") or None) if record else None
 
     def record_sync(
         self,
@@ -430,6 +474,7 @@ class Store:
             held.remove(digest)
         held.append(digest)
         del held[:-MAX_HELD]
+        self._versions.keep(game_key, held)
 
     def note_held(self, game_key: str, *digests: str) -> None:
         """Remember versions this device has had, or that its user turned down.
@@ -466,7 +511,9 @@ class Store:
             return {
                 peer_id: dict(note)
                 for peer_id, note in game.get("ahead", {}).items()
-                if peer_id in self._data["peers"] and note["digest"] not in game["held"]
+                if peer_id in self._data["peers"]
+                and note["digest"]
+                and note["digest"] not in game["held"]
             }
 
     def held_versions(self, game_key: str) -> List[str]:

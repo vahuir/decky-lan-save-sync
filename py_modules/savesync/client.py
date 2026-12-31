@@ -23,7 +23,7 @@ from .identity import split_key
 from .manifest import Manifest
 from .pairing import is_device_id, party_id
 from .protocol import AuthError, IdentityError, PeerUnavailable, ProtocolError
-from .rules import Rules, combine, to_header
+from .rules import Book, Rules, combine, read_book, to_header, write_book
 from .tls import is_fingerprint, stranger_context
 from .util import slugify
 from .version import PROTOCOL_VERSION
@@ -292,6 +292,26 @@ class SyncClient:
             payload = await response.json()
             return {str(game_key) for game_key in payload.get("running") or []}
 
+    async def settle_rules(
+        self, peer: Dict[str, Any], books: Dict[str, Book]
+    ) -> Dict[str, Book]:
+        """Tell a peer what each game leaves out, and get back what both say.
+
+        Only about the games it has.
+        """
+        body = {"rules": {game_key: write_book(book) for game_key, book in books.items()}}
+        async with self._ask(peer, "POST", protocol.EP_RULES, json=body) as response:
+            await self._raise_for_status(response)
+            payload = await response.json()
+        try:
+            return {
+                game_key: read_book(book)
+                for game_key, book in payload["rules"].items()
+                if game_key in books
+            }
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise ProtocolError(NONSENSE) from exc
+
     async def remote_manifest_detail(
         self, peer: Dict[str, Any], game_key: str
     ) -> Optional[Tuple[Optional[Manifest], Dict[str, Any]]]:
@@ -369,6 +389,7 @@ class SyncClient:
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
             manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
+            self.store.saw_version(game_key, manifest)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],
@@ -428,6 +449,7 @@ class SyncClient:
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
             manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
+            self.store.saw_version(game_key, manifest)
             self.store.record_sync(
                 game_key,
                 peer["device_id"],

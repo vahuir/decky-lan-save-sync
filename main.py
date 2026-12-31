@@ -318,11 +318,16 @@ class Plugin:
             return self._error(exc)
 
     async def set_sync_rules(self, game_key: str, rules: List[str]) -> Dict[str, Any]:
-        """Choose which files of a game are left out of every sync."""
+        """Choose which files of a game are left out, on every device."""
         try:
-            return {"ok": True, "rules": list(self.provider.set_rules(game_key, rules))}
+            saved = await asyncio.to_thread(self.provider.set_rules, game_key, rules)
         except ValueError as exc:
             return self._error(exc)
+        # Those that are off hear of it when they next sync.
+        self._telling = asyncio.create_task(
+            self.engine.settle_rules(self._live_peers(), [game_key])
+        )
+        return {"ok": True, "rules": list(saved)}
 
     async def set_game_enabled(self, game_key: str, enabled: bool) -> Dict[str, Any]:
         self.store.set_game_enabled(game_key, enabled)

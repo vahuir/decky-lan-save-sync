@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import io
+import json
 import shutil
 import sys
 import tempfile
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 for folder in ("storage", "py_modules", "tests"):
     sys.path.insert(0, str(ROOT / folder))
 
+from savesync import exclusions  # noqa: E402
 from savesync.state import Store  # noqa: E402
 from savesync.discovery import DiscoveredPeer  # noqa: E402
 from savesync.protocol import EP_INFO, ProtocolError  # noqa: E402
@@ -213,6 +215,35 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         _, text = await self.command("versions", ANA)
         self.assertEqual(len(text.splitlines()), 4)
 
+    async def test_leaving_a_file_out_deletes_it_only_from_the_storage(self):
+        def settings():
+            return [d.read_save(ANA, "Settings.json") for d in self.devices]
+
+        self.deck.write_save(ANA, "Settings.json", "old")
+        self.write(self.deck, "v1")
+        await self.sync(self.deck)
+        await self.sync(self.pc)
+        self.write(self.pc, "v2")  # Played before hearing of the rule.
+        exclusions.choose(self.deck.store, self.deck.provider, ANA, ("Settings.json",))
+        self.deck.write_save(ANA, "Settings.json", "deck")
+        self.pc.write_save(ANA, "Settings.json", "pc")
+
+        self.assertEqual(await self.sync(self.deck), "none")
+        folder = self.data.joinpath("saves", *ANA.split("."))
+        self.assertEqual([f.name for f in folder.iterdir()], ["save.dat"])
+        self.assertEqual(await self.sync(self.pc), "upload")
+        self.assertEqual(await self.sync(self.deck), "download")
+        self.assertEqual((settings(), self.kept()), (["deck", "pc"], "v2"))
+
+        # A version that still had the file gives back the save, not the settings.
+        _, text = await self.command("versions", ANA)
+        oldest = text.splitlines()[-1].split()[0]
+        self.assertEqual((await self.command("restore", ANA, oldest))[0], 0)
+        self.assertEqual([f.name for f in folder.iterdir()], ["save.dat"])
+        for device in self.devices:
+            self.assertEqual(await self.sync(device), "download")
+        self.assertEqual((settings(), self.kept()), (["deck", "pc"], "v1"))
+
     async def test_commands(self):
         self.write(self.deck, "v1")
         self.write(self.deck, "v1", LUIS)
@@ -313,6 +344,14 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             options, [{"game": "shortcut-dead-cells", "app_name": "Dead Cells", "devices": ["hub"]}]
         )
+
+
+class OldRulesTests(unittest.TestCase):
+    def test_the_list_each_device_had_is_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            path.write_text(json.dumps({"games": {"g": {"excludes": ["*.ini"], "last_sync": {}}}}))
+            self.assertEqual(Store(path, "linux").rules("g"), ("*.ini",))
 
 
 class KindTests(unittest.TestCase):

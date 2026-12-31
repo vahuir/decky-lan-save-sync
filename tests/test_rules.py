@@ -1,5 +1,6 @@
 """Rules that leave files out of a sync, and what applying them must preserve."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -39,6 +40,34 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(rules.matching_rule("A/B", ("A/",), is_folder=True), "A/")
         self.assertEqual(rules.matching_rule("A", ("A/",), is_folder=True), "A/")
         self.assertEqual(rules.matching_rule("A.ini", ("*.ini",), is_folder=True), "")
+
+
+
+class BookTests(unittest.TestCase):
+    """One list for all devices, whatever order they meet in."""
+
+    def test_changes_made_apart_are_all_kept(self):
+        start = rules.edited({}, ("*.ini", "Config/"))
+        one = rules.edited(start, ("Config/",))
+        other = rules.edited(start, ("*.ini", "Config/", "Shaders/"))
+        merged = rules.merge(one, other)
+        self.assertEqual(merged, rules.merge(other, one))
+        self.assertEqual(rules.in_force(merged), ("Config/", "Shaders/"))
+        self.assertEqual(rules.merge(merged, start), merged)
+
+    def test_a_removed_rule_can_come_back(self):
+        book = rules.edited(rules.edited(rules.edited({}, ("A.ini",)), ()), ("a.ini",))
+        self.assertEqual(rules.in_force(rules.merge(book, rules.edited({}, ("A.ini",)))), ("a.ini",))
+
+    def test_travels_unchanged(self):
+        book = rules.edited(rules.edited({}, ("Ñu*.ini", "B/")), ("B/",))
+        self.assertEqual(rules.read_book(json.loads(json.dumps(rules.write_book(book)))), book)
+
+    def test_nonsense_from_the_network_is_refused(self):
+        for bad in (None, {}, ["a"], [["a", 1]], [["a", "1", True]], [["a", 0, True]],
+                    [["a", 1, 1]], [["*", 1, True]], [["../x", 1, True]], [["a", 1, True]] * 1001):
+            with self.subTest(str(bad)[:40]), self.assertRaises(ValueError):
+                rules.read_book(bad)
 
 
 class NormaliseTests(unittest.TestCase):

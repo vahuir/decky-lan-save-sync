@@ -166,9 +166,11 @@ one-way sync when one side provably had the other's version.
 
 ### Leaving files out of a sync
 
-`rules.py` holds the per-game rules (stored as `excludes` in `state.json`). A sync applies the
-rules of **both** devices, exchanged through the manifest envelope and the `X-SaveSync-Rules`
-header. A skipped file must stay out of the digest *and* be protected in `apply_archive`: with
+`rules.py` holds the per-game rules, one list for all devices (`rules` in `state.json`).
+`SyncEngine.settle_rules` merges them before any comparison; change them only through
+`exclusions.py`, which also renames the versions in the history (`versions.py`): a rule changes
+every digest, and without that each change would end in a conflict. Leaving a file out never
+deletes it from a device, only from the storage (`StorageProvider.drop_left_out`). A skipped file must stay out of the digest *and* be protected in `apply_archive`: with
 deletions mirrored, a file merely missing from the archive gets deleted on the receiver. Matching
 must not depend on the platform.
 

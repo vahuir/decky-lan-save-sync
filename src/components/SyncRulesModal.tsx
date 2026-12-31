@@ -74,8 +74,9 @@ export function SyncRulesModal({ game, closeModal }: Props) {
         What to sync: {game.app_name}
       </div>
       <div style={{ fontSize: "0.8em", opacity: 0.7, marginBottom: "10px" }}>
-        Anything turned off stays as it is on each device: it is not sent, overwritten or
-        deleted. This applies in both directions, so you only need to set it here.
+        This is the same for all your devices. Anything turned off stays as it is on each
+        one: it is not sent, overwritten or deleted. The storage, if you have one, deletes
+        its copy.
       </div>
 
       {message && (

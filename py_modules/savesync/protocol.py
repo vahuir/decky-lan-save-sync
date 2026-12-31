@@ -17,6 +17,7 @@ EP_MATCH_ANSWER = f"{API_PREFIX}/match/answer"
 EP_UNPAIR = f"{API_PREFIX}/unpair"
 EP_GAMES = f"{API_PREFIX}/games"
 EP_RUNNING = "/api/v1/running"
+EP_RULES = f"{API_PREFIX}/rules"
 EP_MANIFEST = f"{API_PREFIX}/games/{{game_key}}/manifest"
 EP_ARCHIVE = f"{API_PREFIX}/games/{{game_key}}/archive"
 

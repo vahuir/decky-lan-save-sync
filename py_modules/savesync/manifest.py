@@ -55,6 +55,17 @@ class FileEntry:
         )
 
 
+def digest_of(hashes: Dict[str, str]) -> str:
+    """Identifies a version of a save by the hash of each of its files."""
+    hasher = hashlib.sha256()
+    for relpath in sorted(hashes):
+        hasher.update(relpath.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(hashes[relpath].encode("ascii"))
+        hasher.update(b"\x00")
+    return hasher.hexdigest()
+
+
 @dataclass
 class Manifest:
     """The content of one save folder at a point in time."""
@@ -85,14 +96,11 @@ class Manifest:
         Deliberately excludes mtimes: copying a save across devices changes
         timestamps, and that must not read as a modification.
         """
-        hasher = hashlib.sha256()
-        for relpath in sorted(self.files):
-            entry = self.files[relpath]
-            hasher.update(relpath.encode("utf-8"))
-            hasher.update(b"\x00")
-            hasher.update(entry.sha256.encode("ascii"))
-            hasher.update(b"\x00")
-        return hasher.hexdigest()
+        return digest_of(self.hashes)
+
+    @property
+    def hashes(self) -> Dict[str, str]:
+        return {path: entry.sha256 for path, entry in self.files.items()}
 
     def without(self, rules: Tuple[str, ...]) -> "Manifest":
         """This manifest minus the files the given sync rules leave out."""

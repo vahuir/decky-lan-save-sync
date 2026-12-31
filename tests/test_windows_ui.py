@@ -94,10 +94,10 @@ class FileChoiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_choosing_files(self):
         status, saved = await self.post("/api/sync-rules", rules=["Config\\"])
         self.assertEqual((status, saved["rules"]), (200, ["Config/"]))
-        _, listing = await self.post("/api/save-files", peer_rules=["*.sav"])
+        _, listing = await self.post("/api/save-files")
         self.assertEqual(
-            [(i["path"], i["rule"], i["peer_rule"]) for i in listing["items"]],
-            [("Config", "Config/", ""), ("slot.sav", "", "*.sav")],
+            [(i["path"], i["rule"]) for i in listing["items"]],
+            [("Config", "Config/"), ("slot.sav", "")],
         )
         self.assertEqual(set(self.app.provider.manifest("game").files), {"slot.sav"})
 

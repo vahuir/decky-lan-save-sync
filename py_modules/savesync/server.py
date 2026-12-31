@@ -24,7 +24,7 @@ from typing import Callable, Dict, Optional, Tuple
 
 from aiohttp import web
 
-from . import protocol, rules as sync_rules
+from . import exclusions, protocol, rules as sync_rules
 from .archive import apply_archive, backup_directory, pack_directory
 from .manifest import Manifest, build_manifest
 from .matching import Matcher
@@ -137,6 +137,7 @@ class SyncServer:
         app.router.add_post(protocol.EP_UNPAIR, self.handle_unpair)
         app.router.add_get(protocol.EP_GAMES, self.handle_games)
         app.router.add_get(protocol.EP_RUNNING, self.handle_running)
+        app.router.add_post(protocol.EP_RULES, self.handle_rules)
         app.router.add_get("/api/v1/games/{game_key}/manifest", self.handle_manifest)
         app.router.add_get("/api/v1/games/{game_key}/archive", self.handle_archive_get)
         app.router.add_post("/api/v1/games/{game_key}/archive", self.handle_archive_post)
@@ -320,6 +321,27 @@ class SyncServer:
         """The games open here, which nobody should sync until they close."""
         return web.json_response({"running": sorted(self.store.running_games)})
 
+    async def handle_rules(self, request: web.Request) -> web.Response:
+        """Settle with the peer which files each game leaves out."""
+        try:
+            sent = {
+                str(game_key): sync_rules.read_book(book)
+                for game_key, book in (await request.json())["rules"].items()
+            }
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return web.json_response({"error": "invalid sync rules"}, status=400)
+
+        def settle() -> dict:
+            settled = {}
+            for game_key, book in sent.items():
+                if self.provider.get(game_key) is not None:
+                    with contextlib.suppress(ValueError):
+                        merged = exclusions.learn(self.store, self.provider, game_key, book)
+                        settled[game_key] = sync_rules.write_book(merged)
+            return settled
+
+        return web.json_response({"rules": await asyncio.to_thread(settle)})
+
     async def handle_manifest(self, request: web.Request) -> web.Response:
         game_key = request.match_info["game_key"]
         entry = await asyncio.to_thread(self.provider.get, game_key)
@@ -361,7 +383,7 @@ class SyncServer:
         )
 
     def _rules_for(self, request: web.Request, game_key: str) -> sync_rules.Rules:
-        """Our rules plus the ones the peer sent along."""
+        """The rules, plus any that the peer has and did not get to tell us."""
         try:
             sent = sync_rules.from_header(request.headers.get(protocol.HEADER_RULES, ""))
         except ValueError as exc:
@@ -401,6 +423,7 @@ class SyncServer:
                 rules=rules,
             )
             manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
+            self.store.saw_version(game_key, manifest)
             self.store.note_held(game_key, manifest.digest)
             size = bundle.stat().st_size
             self._log(f"sending {game_key} ({size} bytes)")
@@ -475,6 +498,8 @@ class SyncServer:
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
             manifest = await asyncio.to_thread(self.provider.manifest, game_key, False, rules)
+            self.store.saw_version(game_key, replaced)
+            self.store.saw_version(game_key, manifest)
             if not replaced.is_empty:
                 self.store.note_held(game_key, replaced.digest)
             self.store.record_sync(

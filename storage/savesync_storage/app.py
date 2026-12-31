@@ -316,7 +316,10 @@ class StorageApp:
                 restore_backup, Path(archive), Path(entry.save_path), self.data / "backups",
                 key, int(self.store.get_setting("backup_keep", BACKUPS_KEPT)),
             )
+            self.store.saw_version(key, replaced)
             self.store.note_held(key, "" if replaced.is_empty else replaced.digest)
+        # It may be from before some files were left out.
+        await asyncio.to_thread(self.provider.drop_left_out, key)
         self.pass_on(key)
         return web.json_response({"name": entry.app_name})
 

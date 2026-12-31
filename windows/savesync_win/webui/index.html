@@ -688,9 +688,6 @@ const SETTINGS_PATTERNS = ["*.ini", "*.cfg", "*.conf"];
 
 /** Choose which files and folders of a save take part in a sync. */
 async function promptFiles(game) {
-  // Known only while the other device is online and has been compared.
-  const peerRules = [...new Set(
-    (STATE.statuses[game.game_key] || []).flatMap((s) => s.peer_rules || []))];
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   let listing = { folder: "", items: [], rules: [] };
   let error = "";
@@ -698,8 +695,9 @@ async function promptFiles(game) {
 
   const dlg = showDialog(`
     <h3>What to sync: ${escapeHtml(game.app_name)}</h3>
-    <div class="sub">Anything unticked stays as it is on each device: it is not sent,
-      overwritten or deleted. This applies in both directions.</div>
+    <div class="sub">This is the same for all your devices. Anything unticked stays
+      as it is on each one: it is not sent, overwritten or deleted. The storage, if you
+      have one, deletes its copy.</div>
     <div id="files-body"></div>
     <div class="actions"><button class="primary" id="files-close">Done</button></div>`);
   const body = $("files-body");
@@ -708,7 +706,7 @@ async function promptFiles(game) {
 
   async function open(folder) {
     const res = await api.post("/api/save-files", {
-      game_key: game.game_key, folder, peer_rules: peerRules,
+      game_key: game.game_key, folder,
     });
     if (res.ok) listing = res; else error = res.error;
     render();
@@ -727,25 +725,21 @@ async function promptFiles(game) {
       const own = item.is_folder ? `${item.path}/` : item.path;
       // Only the rule that covers an item can bring it back.
       const inherited = item.rule && !same(item.rule, own);
-      const left = item.rule || item.peer_rule;
-      const why = item.peer_rule ? ` · left out on the other device by ${item.peer_rule}`
-        : inherited ? ` · left out by ${item.rule}` : "";
+      const why = inherited ? ` · left out by ${item.rule}` : "";
       const size = (item.is_folder ? `${item.file_count} files · ` : "") + humanSize(item.size);
       return `<div class="row">
         <input type="checkbox" id="file-${index}" data-own="${escapeHtml(own)}"
-          ${left ? "" : "checked"} ${inherited || item.peer_rule ? "disabled" : ""}>
+          ${item.rule ? "" : "checked"} ${inherited ? "disabled" : ""}>
         <label class="grow" for="file-${index}">
           <span class="title">${escapeHtml(item.name)}${item.is_folder ? "/" : ""}</span>
           <span class="sub">${escapeHtml(size + why)}</span></label>
-        ${item.is_folder && !left ? `<button class="link" data-open="${escapeHtml(item.path)}">Open</button>` : ""}
+        ${item.is_folder && !item.rule ? `<button class="link" data-open="${escapeHtml(item.path)}">Open</button>` : ""}
       </div>`;
     }).join("");
     const settings = SETTINGS_PATTERNS.every((p) => listing.rules.some((r) => same(r, p)));
     const chips = listing.rules.map((rule) => `<span class="chip">${escapeHtml(rule)}
         <button class="link" data-remove="${escapeHtml(rule)}"
-          aria-label="Remove ${escapeHtml(rule)}" title="Remove">✕</button></span>`).join("")
-      + peerRules.map((rule) => `<span class="chip" title="Set on the other device">${escapeHtml(rule)}
-        <span class="sub">other device</span></span>`).join("");
+          aria-label="Remove ${escapeHtml(rule)}" title="Remove">✕</button></span>`).join("");
 
     body.innerHTML = `
       ${error ? `<div class="sub" style="color:var(--err);margin-top:8px">${escapeHtml(error)}</div>` : ""}

@@ -11,9 +11,12 @@ from pathlib import Path
 from typing import List, Optional
 
 from savesync import rules as sync_rules
+from savesync.archive import backup_directory
 from savesync.identity import is_game, make_key, split_key
 from savesync.manifest import Manifest, build_manifest
 from savesync.provider import GameEntry
+from savesync.rules import is_left_out
+from savesync.state import SaveBusy
 
 
 class StorageProvider:
@@ -56,13 +59,36 @@ class StorageProvider:
         return self._entry(*parts) if parts else None
 
     def rules_for(self, game_key: str) -> sync_rules.Rules:
-        return ()
+        return self.store.rules(game_key)
+
+    def drop_left_out(self, game_key: str) -> None:
+        """Delete the files that the devices no longer share, after a backup."""
+        parts, rules = split_key(game_key), self.rules_for(game_key)
+        folder = self.saves.joinpath(*parts) if parts else None
+        if not rules or folder is None or not folder.is_dir():
+            return
+        found = [path for path in build_manifest(folder).files if is_left_out(path, rules)]
+        if not found:
+            return
+        try:
+            with self.store.transferring(game_key, writing=True):
+                backup_directory(
+                    folder, self.saves.parent / "backups", game_key,
+                    int(self.store.get_setting("backup_keep")),
+                )
+                for path in found:
+                    (folder / path).unlink(missing_ok=True)
+        except SaveBusy:
+            pass  # The next sync tries again.
 
     def manifest(
         self, game_key: str, refresh: bool = False, rules: sync_rules.Rules = ()
     ) -> Manifest:
         parts = split_key(game_key)
-        return build_manifest(self.saves.joinpath(*parts), rules=rules) if parts else Manifest()
+        if not parts:
+            return Manifest()
+        rules = sync_rules.combine(self.rules_for(game_key), rules)
+        return build_manifest(self.saves.joinpath(*parts), rules=rules)
 
     def learn_names(self, game_key: str, game: str, user: str) -> None:
         self.store.set_names(game_key, game, user)

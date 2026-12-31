@@ -33,6 +33,7 @@ hiddenimports = [
     "savesync.users",
     "savesync.client",
     "savesync.discovery",
+    "savesync.exclusions",
     "savesync.gamedb",
     "savesync.manifest",
     "savesync.matching",
@@ -52,6 +53,7 @@ hiddenimports = [
     "savesync.util",
     "savesync.vdf",
     "savesync.version",
+    "savesync.versions",
     "savesync.wikidb",
 ]
 

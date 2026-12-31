@@ -115,6 +115,7 @@ Tokens are per-peer, so unpairing one device does not affect the others.
 | `POST` | `/api/v1/pair/confirm` | Prove knowledge of the code. Unauthenticated. |
 | `POST` | `/api/v1/unpair` | Forget the calling device. |
 | `GET`  | `/api/v1/games` | Games this device can sync, with resolved save folders. |
+| `POST` | `/api/v1/rules` | Settle which files each game leaves out. |
 | `GET`  | `/api/v1/games/{key}/manifest` | Hash manifest of one save folder. |
 | `GET`  | `/api/v1/games/{key}/archive` | Stream the save folder as `.tar.gz`. |
 | `POST` | `/api/v1/games/{key}/archive` | Upload a `.tar.gz` and apply it here. |
@@ -184,8 +185,22 @@ with the lower `device_id` starts; the other checks again 45 seconds later.
 
 ## Leaving files out
 
-Each device can hold rules for which files of a game to skip (`rules.py`). A sync
-uses the rules of both devices together:
+The rules for which files of a game to skip (`rules.py`) are the same on every device.
+Before comparing any save, the initiating device sends its own to `POST /api/v1/rules`:
+
+```json
+{"rules": {"<key>": [["Settings.json", 1, true], ["*.ini", 2, false]]}}
+```
+
+Each entry is a rule, how many times it was added or removed, and whether it applies. The
+answer has the merged list of each game the peer has. For each rule the highest number wins,
+and on a tie it applies. A storage deletes the files that a rule matches, after a backup.
+
+Changing the rules changes the digest of every version, so each device works out again those
+in its history. A file that stops being left out where it exists clears that history instead,
+since no past version included it.
+
+If the rules could not be settled, those of both devices are used together:
 
 - The manifest response carries the serving device's rules in `excludes`, and its
   `files` already omit what they match.

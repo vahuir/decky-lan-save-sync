@@ -23,7 +23,6 @@ from typing import Any, Callable, Dict, List, Optional
 
 from aiohttp import web
 
-from savesync import rules as sync_rules
 from savesync.archive import list_backups
 from savesync.autosync import AutoSync
 from savesync.client import SyncClient
@@ -340,29 +339,26 @@ class SaveSyncApp:
         return await request.json()
 
     async def _ui_save_files(self, request: web.Request) -> web.Response:
-        """One level of a save folder, for choosing what to sync.
-
-        ``peer_rules`` are the other device's, so its choices can be shown too.
-        """
+        """One level of a save folder, for choosing what to sync."""
         body = await self._json_body(request)
         try:
-            peer_rules = sync_rules.normalise(body.get("peer_rules") or [])
             listing = await asyncio.to_thread(
                 self.provider.browse_save, str(body["game_key"]), str(body.get("folder") or "")
             )
-            for item in listing["items"]:
-                item["peer_rule"] = sync_rules.matching_rule(
-                    item["path"], peer_rules, item["is_folder"]
-                )
             return web.json_response({"ok": True, **listing})
         except (ValueError, OSError) as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
     async def _ui_sync_rules(self, request: web.Request) -> web.Response:
-        """Replace this PC's rules for which files of a game are left out."""
+        """Choose which files of a game are left out, on every device."""
         body = await self._json_body(request)
         try:
-            saved = self.provider.set_rules(str(body["game_key"]), body.get("rules"))
+            game_key = str(body["game_key"])
+            saved = await asyncio.to_thread(self.provider.set_rules, game_key, body.get("rules"))
+            # Those that are off hear of it when they next sync.
+            self._telling = asyncio.create_task(
+                self.engine.settle_rules(self._live_peers(), [game_key])
+            )
             return web.json_response({"ok": True, "rules": list(saved)})
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)

@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "py_modules"))
 
 from savesync import autosync  # noqa: E402
+from savesync import exclusions  # noqa: E402
 from savesync import manifest as mf  # noqa: E402
 from savesync import protocol  # noqa: E402
 from savesync.autosync import AutoSync  # noqa: E402
@@ -90,7 +91,10 @@ class StubProvider:
         pass
 
     def rules_for(self, game_key):
-        return tuple(self.store.game(game_key)["excludes"])
+        return self.store.rules(game_key)
+
+    def drop_left_out(self, game_key):
+        pass
 
     def manifest(self, game_key, refresh=False, rules=()):
         entry = self.get(game_key, refresh)
@@ -438,6 +442,10 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pc.read_save("balatro", "video.ini"), "4k")
         self.assertEqual(self.deck.read_save("balatro", "video.ini"), "800p")
 
+    @staticmethod
+    def leave_out(device, *rules):
+        exclusions.choose(device.store, device.provider, "balatro", rules)
+
     async def _round_trip(self, peer):
         first = await self.pc.engine.sync_game(peer, "balatro")
         self.assertEqual(first["action"], protocol.DIRECTION_UPLOAD)
@@ -455,17 +463,17 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rules_on_the_initiating_device(self):
         peer = await self._with_settings()
-        self.pc.store.set_game_rules("balatro", ["*.ini"])
+        self.leave_out(self.pc, "*.ini")
         await self._round_trip(peer)
 
     async def test_rules_on_the_other_device_count_too(self):
         peer = await self._with_settings()
-        self.deck.store.set_game_rules("balatro", ["*.ini"])
+        self.leave_out(self.deck, "*.ini")
         await self._round_trip(peer)
 
     async def test_either_device_can_start_the_next_sync(self):
         peer = await self._with_settings()
-        self.pc.store.set_game_rules("balatro", ["*.ini"])
+        self.leave_out(self.pc, "*.ini")
         await self.pc.engine.sync_game(peer, "balatro")
 
         self.deck.write_save("balatro", "save.jkr", "deck progress")
@@ -905,6 +913,67 @@ class SeveralDevicesTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(protocol.ProtocolError, "was opened here"):
             await self.deck.client.download(self.deck.peer_record(self.pc), "balatro")
         self.assertSaves("v1", "v2", "v1")
+
+    def leave_out(self, device, *rules):
+        exclusions.choose(device.store, device.provider, "balatro", rules)
+
+    def write_settings(self, *values):
+        for device, value in zip(self.devices, values):
+            device.write_save("balatro", "Settings.json", value)
+
+    def settings(self):
+        return [d.read_save("balatro", "Settings.json") for d in self.devices]
+
+    async def test_leaving_a_file_out_is_not_a_conflict(self):
+        """Whoever does it, and whoever played meanwhile."""
+        self.deck.write_save("balatro", "Settings.json", "same")
+        await self.start_in_step()
+        self.leave_out(self.deck, "Settings.json")
+        self.write_settings("deck", "pc", "laptop")
+        self.write(self.laptop, "v2")
+        # The others only hear of it when they sync.
+        self.assertEqual(await self.sync(self.deck, self.laptop), {"laptop": "download"})
+        self.assertEqual(await self.sync(self.pc, self.deck), {"deck": "download"})
+        self.assertSaves("v2", "v2", "v2")
+        self.assertEqual(self.settings(), ["deck", "pc", "laptop"])
+        self.assertEqual({d.store.rules("balatro") for d in self.devices}, {("Settings.json",)})
+
+    async def test_one_sync_tells_everyone_the_rules_of_everyone(self):
+        await self.start_in_step()
+        self.leave_out(self.pc, "*.ini")
+        self.leave_out(self.laptop, "Shaders/")
+        await self.sync(self.deck)
+        self.assertEqual({d.store.rules("balatro") for d in self.devices}, {("*.ini", "Shaders/")})
+        self.leave_out(self.pc, "Shaders/")
+        await self.sync(self.deck)
+        self.assertEqual({d.store.rules("balatro") for d in self.devices}, {("Shaders/",)})
+
+    async def test_including_a_file_again_asks_if_it_differs(self):
+        await self.start_in_step()
+        self.leave_out(self.deck, "Settings.json")
+        self.write_settings("deck", "pc", "laptop")
+        await self.sync(self.deck)
+        self.leave_out(self.deck)
+        self.assertEqual(await self.sync(self.deck, self.pc), {"pc": "conflict"})
+        self.assertEqual(self.settings(), ["deck", "pc", "laptop"])
+
+    async def test_including_a_file_again_sends_it_to_those_without(self):
+        await self.start_in_step()
+        self.leave_out(self.deck, "Settings.json")
+        self.deck.write_save("balatro", "Settings.json", "deck")
+        await self.sync(self.deck)
+        self.leave_out(self.pc)
+        self.assertEqual(await self.sync(self.pc, self.deck), {"deck": "download"})
+        self.assertEqual(self.pc.read_save("balatro", "Settings.json"), "deck")
+
+    async def test_a_peer_that_does_not_settle_still_keeps_its_files(self):
+        self.write_settings("deck", "pc", "laptop")
+        self.leave_out(self.pc, "Settings.json")
+        self.write(self.deck, "v1")
+        failure = mock.AsyncMock(side_effect=protocol.ProtocolError("404"))
+        with mock.patch.object(self.deck.client, "settle_rules", failure):
+            self.assertEqual(await self.sync(self.deck, self.pc), {"pc": "upload"})
+        self.assertEqual(self.pc.read_save("balatro", "Settings.json"), "pc")
 
     async def test_a_save_in_use_is_not_written(self):
         await self.start_in_step()

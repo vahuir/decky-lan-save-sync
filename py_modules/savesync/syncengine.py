@@ -11,11 +11,12 @@ import asyncio
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from . import exclusions
 from . import manifest as mf
 from . import paths
 from . import protocol
 from .protocol import PeerUnavailable, ProtocolError
-from .rules import combine, normalise
+from .rules import accept, combine
 from .state import SaveBusy
 
 # What the user picked in the conflict dialog.
@@ -73,8 +74,11 @@ class SyncEngine:
     ) -> Dict[str, Any]:
         """Compare both sides and report what a sync would do.
 
-        See ``_compare`` for the arguments.
+        See ``_compare`` for the arguments. ``refresh`` also settles the rules
+        first, which callers looping over many games do once for all.
         """
+        if refresh:
+            await self.settle_rules([peer], [game_key])
         payload = await self._compare(peer, game_key, refresh, local)
         return self._public(payload)
 
@@ -151,14 +155,17 @@ class SyncEngine:
                 "local_size": local.total_size,
             }
 
-        # Both devices' rules apply, so it is enough to set them on either one.
+        # Settled before, so normally the same. If that failed, the rules of
+        # either one still protect its files.
         rules = self.provider.rules_for(game_key)
         try:
-            peer_rules = normalise(remote_meta.get("excludes") or [])
+            peer_rules = accept(remote_meta.get("excludes") or [])
         except ValueError as exc:
             raise ProtocolError(f"the other device sent invalid sync rules: {exc}") from exc
         shared = combine(rules, peer_rules)
         local, remote = local.without(shared), remote.without(shared)
+        self.store.saw_version(game_key, local)
+        self.store.saw_version(game_key, remote)
 
         ancestor = self.store.last_sync_digest(game_key, peer["device_id"])
         # Either save may have been replaced by an unrelated one, such as another
@@ -260,6 +267,45 @@ class SyncEngine:
             ],
             [peer for peer, ok in zip(peers, up) if not ok],
         )
+
+    async def settle_rules(self, peers: List[Dict[str, Any]], game_keys: List[str]) -> None:
+        """Agree with every device on which files each game leaves out.
+
+        Done before comparing any save: with other rules it would be another one.
+        """
+        if not game_keys:
+            return
+
+        async def tell(peer: Dict[str, Any]) -> bool:
+            """Whether the peer may still have to hear of rules from the others."""
+            try:
+                books = {key: self.store.rule_book(key) for key in game_keys}
+                answer = await self.client.settle_rules(peer, books)
+                for game_key, book in answer.items():
+                    await asyncio.to_thread(
+                        exclusions.learn, self.store, self.provider, game_key, book
+                    )
+                heard[peer["device_id"]] = answer
+                return True
+            except (PeerUnavailable, ProtocolError, ValueError) as exc:
+                self._log(f"could not settle the rules with {peer.get('name')}: {exc}")
+                return False
+
+        heard: Dict[str, Dict[str, Any]] = {}
+        # Twice is enough: the second time everyone hears what the others said.
+        for _ in range(2):
+            told = await asyncio.gather(*(tell(peer) for peer in peers))
+            peers = [
+                peer
+                for peer, ok in zip(peers, told)
+                if ok
+                and any(
+                    self.store.rule_book(key) != book
+                    for key, book in heard[peer["device_id"]].items()
+                )
+            ]
+            if not peers:
+                return
 
     async def _ask_open_games(self, peers: List[Dict[str, Any]]) -> Dict[str, List[str]]:
         """Which games are open, and on which devices, this one included.
@@ -389,6 +435,7 @@ class SyncEngine:
         reachable, offline = await self._split_reachable(peers)
         # One sweep for the whole batch; each status() then reuses the cache.
         games = await asyncio.to_thread(self.provider.list_games, True) if reachable else []
+        await self.settle_rules(reachable, [entry.game_key for entry in games if entry.enabled])
         opened = await self._ask_open_games(reachable)
         statuses: List[Dict[str, Any]] = []
 
@@ -521,6 +568,7 @@ class SyncEngine:
         Nothing happens while the game is open somewhere.
         """
         reachable, offline = await self._split_reachable(peers)
+        await self.settle_rules(reachable, [game_key])
         opened = (await self._ask_open_games(reachable)).get(game_key, [])
         if opened:
             held = {"game_key": game_key, **self._open_status(opened), "action": "none", "ok": False}
@@ -627,6 +675,7 @@ class SyncEngine:
         """
         reachable, offline = await self._split_reachable(peers)
         games = await asyncio.to_thread(self.provider.list_games, True) if reachable else []
+        await self.settle_rules(reachable, [entry.game_key for entry in games if entry.enabled])
         opened = await self._ask_open_games(reachable)
         waiting: List[Dict[str, Any]] = []
         synced: List[Dict[str, Any]] = []

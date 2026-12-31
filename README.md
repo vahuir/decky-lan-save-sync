@@ -196,8 +196,12 @@ Two cases often need it:
 folders, or names such as `*.ini`. It is handy to keep different graphics settings on each device.
 Those files stay as they are everywhere: they are not compared, sent, overwritten or deleted.
 
-The rules of both devices are added together, so setting them on one is enough. The next sync
-after changing them may ask which save to keep. Caches, logs and temporary files are always
+The list of each game is the same on all your devices, so change it on any of them. The others
+get it right away, or when they next connect. The storage deletes its copy of those files, but
+keeps one among the older versions.
+
+If you include a file again and the devices have different ones, the next sync asks which save
+to keep. Caches, logs and temporary files are always
 left out.
 
 ### Several Steam users on one device

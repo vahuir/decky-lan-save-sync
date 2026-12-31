@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from . import paths, rules as sync_rules
+from . import exclusions, paths, rules as sync_rules
 from .appinfo import AppInfoReader
 from .paths import find_library_folders
 from .identity import is_game, make_key, shortcut_game, steam_game
@@ -440,13 +440,16 @@ class GameProvider:
     # -- manifests ---------------------------------------------------------
 
     def rules_for(self, game_key: str) -> sync_rules.Rules:
-        """This device's own rules for which files to leave out."""
-        return tuple(self.store.game(game_key).get("excludes") or ())
+        """Which files to leave out, the same on every device."""
+        return self.store.rules(game_key)
+
+    def drop_left_out(self, game_key: str) -> None:
+        """Nothing: those files belong to the player. Only the storage deletes them."""
 
     def manifest(
         self, game_key: str, refresh: bool = False, rules: sync_rules.Rules = ()
     ) -> Manifest:
-        """Hash a save folder, minus what our rules and any extra ones leave out."""
+        """Hash a save folder, minus what the rules and any extra ones leave out."""
         entry = self.get(game_key, refresh=refresh)
         if entry is None or not entry.save_path:
             return Manifest()
@@ -494,8 +497,8 @@ class GameProvider:
 
     def set_rules(self, game_key: str, raw) -> sync_rules.Rules:
         cleaned = sync_rules.normalise(raw)
-        self.store.set_game_rules(game_key, cleaned)
-        return cleaned
+        exclusions.choose(self.store, self, game_key, cleaned)
+        return self.store.rules(game_key)
 
     def browse_save(self, game_key: str, folder: str = "") -> Dict[str, object]:
         """One level of a save folder, with the rule that leaves each item out."""
