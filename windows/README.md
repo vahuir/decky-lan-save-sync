@@ -10,7 +10,7 @@ the two.
 Download `LANSaveSync.exe` from the
 [latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest)
 and run it. There is no installer and nothing is written outside
-`%LOCALAPPDATA%\LocalSavesSync`.
+`%LOCALAPPDATA%\LANSaveSync`.
 
 The app lives in your system tray. Double-click the tray icon to open the
 interface at <http://127.0.0.1:42139/>.
@@ -43,7 +43,7 @@ Both devices must be on the same subnet.
 ## Where things live
 
 ```
-%LOCALAPPDATA%\LocalSavesSync\
+%LOCALAPPDATA%\LANSaveSync\
 ├── state.json          device identity, paired devices, per-game sync records
 ├── wikicache.json      save locations looked up on PCGamingWiki
 ├── savesync.log        rolling log

@@ -9,11 +9,12 @@ import { GamesSection } from "./components/GamesSection";
 import { syncBeforeLaunch } from "./components/LaunchModal";
 import { SettingsSection } from "./components/SettingsSection";
 import { currentUser, registerGameLifetime, registerLaunchHold, runningGames } from "./steam";
-import type { Status, SteamGame } from "./types";
+import type { Match, Status, SteamGame } from "./types";
 
 const EVT_PEERS = "savesync_peers_changed";
 const EVT_SYNC = "savesync_sync_event";
 const EVT_CONFLICT = "savesync_conflict";
+const EVT_MATCH = "savesync_match";
 
 function toast(title: string, body: string) {
   toaster.toast({ title, body });
@@ -70,12 +71,14 @@ function Content() {
       }
     };
     addEventListener(EVT_PEERS, listener);
+    addEventListener(EVT_MATCH, listener);
     addEventListener<[string, string, string]>(EVT_SYNC, syncListener);
     // Poll slowly as a backstop: discovery events cover most changes, but a
     // peer going quiet is only noticed on the next sweep.
     const timer = setInterval(() => void refresh(), 10000);
     return () => {
       removeEventListener(EVT_PEERS, listener);
+      removeEventListener(EVT_MATCH, listener);
       removeEventListener(EVT_SYNC, syncListener);
       clearInterval(timer);
     };
@@ -149,7 +152,19 @@ export default definePlugin(() => {
     });
   };
 
+  // Only a notice: strangers on the network can ask too, even in the middle of a game.
+  const matchListener = (match: Match) => {
+    if (match.state === "waiting") {
+      if (!match.outgoing && !match.accepted_here) {
+        toast(`${match.device_name} wants to pair`, "Open LAN Save Sync to answer.");
+      }
+    } else if (match.state !== "accepted") {
+      toast("Not paired", `${match.device_name}: ${match.state}`);
+    }
+  };
+
   addEventListener(EVT_PEERS, peersListener);
+  addEventListener<[Match]>(EVT_MATCH, matchListener);
   addEventListener<[string, string, string]>(EVT_SYNC, syncListener);
   addEventListener<[string, string]>(EVT_CONFLICT, conflictListener);
 
@@ -162,6 +177,7 @@ export default definePlugin(() => {
       unhook();
       unhold();
       removeEventListener(EVT_PEERS, peersListener);
+      removeEventListener(EVT_MATCH, matchListener);
       removeEventListener(EVT_SYNC, syncListener);
       removeEventListener(EVT_CONFLICT, conflictListener);
     },

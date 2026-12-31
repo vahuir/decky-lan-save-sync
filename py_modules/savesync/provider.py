@@ -199,7 +199,6 @@ class GameProvider:
 
     def _build_entry(self, shortcut: Shortcut, game: str, owner: str) -> GameEntry:
         game_key = self._key(owner, game)
-        self.store.adopt(game_key, shortcut.game_key)
         game_state = self.store.game(game_key)
         entry = GameEntry(
             game_key=game_key,
@@ -353,29 +352,12 @@ class GameProvider:
             existing = seen.get(entry.game_key)
             if existing is None or (entry.exists and not existing.exists):
                 seen[entry.game_key] = entry
-        self._adopt_histories(list(seen.values()))
 
         self._cache = sorted(seen.values(), key=lambda e: e.app_name.lower())
         self._cache_time = now
         self._cache_user = current
         self._log(f"resolved {len(self._cache)} game(s) without Steam Cloud")
         return self._cache
-
-    def _adopt_histories(self, entries: List[GameEntry]) -> None:
-        """Hand the history kept by name before 0.6 to the game it was about."""
-        by_name: Dict[str, List[GameEntry]] = {}
-        for entry in entries:
-            by_name.setdefault(entry.name_key, []).append(entry)
-        old = self.store.all_games()
-        for name, same in by_name.items():
-            if (old.get(name) or {}).get("last_sync"):
-                # Back then the first one with saves was the one that synced.
-                winner = next((entry for entry in same if entry.exists), None)
-                if winner:
-                    self.store.adopt_history(winner.game_key, name)
-                    for entry in same:
-                        if entry is not winner:
-                            self.store.forget_history(entry.game_key)
 
     def get(self, game_key: str, refresh: bool = False) -> Optional[GameEntry]:
         for entry in self.list_games(refresh=refresh):

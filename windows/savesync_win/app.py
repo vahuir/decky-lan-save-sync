@@ -19,7 +19,7 @@ import time
 import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from aiohttp import web
 
@@ -29,6 +29,7 @@ from savesync.autosync import AutoSync
 from savesync.client import SyncClient
 from savesync.discovery import DiscoveryService
 from savesync.gamedb import GameDB
+from savesync.matching import WAITING, Match, Matcher
 from savesync.pairing import PairingManager
 from savesync.paths import platform_name
 from savesync.protocol import PeerUnavailable, ProtocolError
@@ -79,6 +80,20 @@ def already_running() -> bool:
         return False
 
 
+@web.middleware
+async def _only_our_page(request: web.Request, handler):
+    """Any website open in the browser can send requests here. Refuse them.
+
+    The host is checked too, since a site can point its own name at this computer.
+    """
+    origin = request.headers.get("Origin")
+    if request.url.host not in ("127.0.0.1", "localhost") or (
+        origin is not None and origin != f"http://{request.host}"
+    ):
+        return web.json_response({"ok": False, "error": "not allowed"}, status=403)
+    return await handler(request)
+
+
 class SaveSyncApp:
     def __init__(self) -> None:
         self.store = Store(state_file(), platform_name=platform_name())
@@ -88,12 +103,19 @@ class SaveSyncApp:
         self.pairing = PairingManager()
         self.runtime = runtime_dir()
 
+        self.client = SyncClient(self.store, self.provider, self.runtime, logger=LOG.info)
+        self.matcher = Matcher(
+            self.store, self.client, on_change=self._match_changed,
+            on_paired=lambda _peer: self._peers_changed(), logger=LOG.info,
+        )
+        #: Shows a notification, once there is an icon to show it from.
+        self.notify: Callable[[str], None] = lambda _text: None
         self.server = SyncServer(
             self.store, self.provider, self.pairing, self.runtime, logger=LOG.info,
             on_peer_paired=lambda _peer: self._peers_changed(),
             on_remote_change=lambda _game, _peer: self._saves_changed(),
+            matcher=self.matcher,
         )
-        self.client = SyncClient(self.store, self.provider, self.runtime, logger=LOG.info)
         self.engine = SyncEngine(self.store, self.provider, self.client, logger=LOG.info)
         self.discovery: Optional[DiscoveryService] = None
         self.auto = AutoSync(
@@ -159,6 +181,10 @@ class SaveSyncApp:
 
     def _peers_changed(self) -> None:
         self.auto.peers_changed()
+
+    def _match_changed(self, match: Match) -> None:
+        if not match.outgoing and match.state == WAITING and match.here is None:
+            self.notify(f"{match.peer['name']} wants to pair. Click the icon to answer.")
 
     def _saves_changed(self) -> None:
         self.provider.invalidate()
@@ -226,6 +252,7 @@ class SaveSyncApp:
     async def stop(self) -> None:
         LOG.info("shutting down")
         await self.auto.stop()
+        await self.matcher.stop()
         if self._watcher:
             self._watcher.cancel()
         if self.discovery:
@@ -245,11 +272,13 @@ class SaveSyncApp:
     # -- local control UI --------------------------------------------------
 
     async def _start_ui(self) -> None:
-        app = web.Application()
+        app = web.Application(middlewares=[_only_our_page])
         app.router.add_get("/", self._ui_index)
         app.router.add_get("/api/status", self._ui_status)
         app.router.add_get("/api/games", self._ui_games)
         app.router.add_post("/api/pair", self._ui_pair)
+        app.router.add_get("/api/match", self._ui_match)
+        app.router.add_post("/api/match", self._ui_answer_match)
         app.router.add_post("/api/pairing-code", self._ui_pairing_code)
         app.router.add_post("/api/unpair", self._ui_unpair)
         app.router.add_post("/api/sync", self._ui_sync)
@@ -271,11 +300,12 @@ class SaveSyncApp:
         self._ui_runner = web.AppRunner(app, access_log=None)
         await self._ui_runner.setup()
         # Bound to loopback deliberately: this API has no authentication.
-        site = web.TCPSite(self._ui_runner, "127.0.0.1", UI_PORT, reuse_address=True)
+        # No reuse_address: on Windows it lets two programs share one port.
+        site = web.TCPSite(self._ui_runner, "127.0.0.1", UI_PORT)
         try:
             await site.start()
         except OSError:
-            site = web.TCPSite(self._ui_runner, "127.0.0.1", 0, reuse_address=True)
+            site = web.TCPSite(self._ui_runner, "127.0.0.1", 0)
             await site.start()
             self.ui_port = site._server.sockets[0].getsockname()[1]
 
@@ -447,17 +477,23 @@ class SaveSyncApp:
         return web.json_response({"pairing": session.to_dict(), "port": self.server.port})
 
     async def _ui_pair(self, request: web.Request) -> web.Response:
+        """Ask another device to pair. Both then show a number to accept."""
         body = await request.json()
         try:
-            peer = await self.client.pair(
-                str(body["address"]), int(body["port"]), str(body["code"])
-            )
-            self._peers_changed()
-            return web.json_response(
-                {"ok": True, "peer": {k: v for k, v in peer.items() if k != "token"}}
-            )
+            match = await self.matcher.start(str(body["address"]), int(body["port"]))
         except (PeerUnavailable, ProtocolError) as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "match": match.to_dict()})
+
+    async def _ui_match(self, _request: web.Request) -> web.Response:
+        return web.json_response({"match": self.matcher.to_dict()})
+
+    async def _ui_answer_match(self, request: web.Request) -> web.Response:
+        try:
+            self.matcher.answer(bool((await request.json())["accept"]))
+        except ProtocolError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({"ok": True})
 
     async def _ui_unpair(self, request: web.Request) -> web.Response:
         body = await request.json()
@@ -520,10 +556,7 @@ class SaveSyncApp:
 
     async def _ui_backups(self, request: web.Request) -> web.Response:
         entry = await asyncio.to_thread(self.provider.get, request.query.get("game_key", ""))
-        root = self.runtime / "backups"
-        # Before version 0.6 they were filed under the game's name.
-        labels = [entry.game_key, entry.name_key] if entry else []
-        backups = [b for label in labels if label for b in list_backups(root, label)]
+        backups = list_backups(self.runtime / "backups", entry.game_key) if entry else []
         return web.json_response({"backups": backups})
 
     async def _ui_quit(self, request: web.Request) -> web.Response:

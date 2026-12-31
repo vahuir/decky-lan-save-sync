@@ -74,7 +74,7 @@ export interface Peer {
   device_id: string;
   name: string;
   platform: string;
-  /** "handheld", "computer" or "storage"; versions up to 0.6.0 do not say. */
+  /** "handheld", "computer" or "storage". */
   kind?: string;
   address: string;
   port: number;
@@ -86,7 +86,7 @@ export interface DiscoveredPeer {
   device_id: string;
   device_name: string;
   platform: string;
-  /** "handheld", "computer" or "storage"; versions up to 0.6.0 do not say. */
+  /** "handheld", "computer" or "storage". */
   kind?: string;
   address: string;
   port: number;
@@ -104,6 +104,20 @@ export interface PairingSession {
   seconds_remaining: number;
   attempts_remaining: number;
   expired: boolean;
+}
+
+/** Pairing with another device: both show the number, and both have to accept it. */
+export interface Match {
+  id: number;
+  number: string;
+  device_name: string;
+  platform: string;
+  kind: string;
+  /** Whether it was started here. */
+  outgoing: boolean;
+  accepted_here: boolean;
+  state: "waiting" | "accepted" | "declined" | "expired";
+  seconds_remaining: number;
 }
 
 export interface Settings {
@@ -130,6 +144,7 @@ export interface Status {
   peers: Peer[];
   discovered: DiscoveredPeer[];
   pairing: PairingSession | null;
+  match: Match | null;
   database_size: number;
   /** Games looked up on PCGamingWiki and cached on this device. */
   wiki_cache_size: number;

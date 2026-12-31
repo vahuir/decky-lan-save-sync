@@ -9,7 +9,6 @@ imports unchanged, so the two devices can never drift apart on protocol.
 """
 
 import asyncio
-import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -28,6 +27,7 @@ from savesync.autosync import AutoSync  # noqa: E402
 from savesync.client import SyncClient  # noqa: E402
 from savesync.discovery import DiscoveryService  # noqa: E402
 from savesync.gamedb import GameDB  # noqa: E402
+from savesync.matching import Match, Matcher  # noqa: E402
 from savesync.pairing import PairingManager  # noqa: E402
 from savesync.protocol import PeerUnavailable, ProtocolError  # noqa: E402
 from savesync.provider import ORIGIN_STEAM, GameProvider  # noqa: E402
@@ -42,11 +42,7 @@ from savesync.wikidb import WikiCache  # noqa: E402
 EVT_PEERS = "savesync_peers_changed"
 EVT_SYNC = "savesync_sync_event"
 EVT_CONFLICT = "savesync_conflict"
-
-#: The plugin's name up to 0.6.0. Decky names a plugin's folders after it.
-OLD_NAME = "Local Saves Sync"
-RENAMED = f"This plugin used to be called {OLD_NAME}. Uninstall that one to start this one."
-
+EVT_MATCH = "savesync_match"
 
 #: How long a device gets to answer when somebody is waiting to play.
 LAUNCH_PROBE_TIMEOUT = 2.0
@@ -60,30 +56,7 @@ def _runtime_dir() -> Path:
     return Path(getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", "/tmp/savesync-runtime"))
 
 
-def _old_plugin_installed() -> bool:
-    return PLUGIN_DIR.name != OLD_NAME and (PLUGIN_DIR.parent / OLD_NAME).is_dir()
-
-
-def _adopt_old_data(settings: Path, runtime: Path) -> None:
-    """Take over the pairings, history and backups kept under the old name."""
-    old_settings = settings.parent / OLD_NAME
-    if (settings / "state.json").exists() or not (old_settings / "state.json").is_file():
-        return
-    # The state goes last: until it is here, a failed move is tried again.
-    for source, target in (
-        (runtime.parent / OLD_NAME / "backups", runtime / "backups"),
-        (old_settings / "wikicache.json", settings / "wikicache.json"),
-        (old_settings / "state.json", settings / "state.json"),
-    ):
-        if source.exists() and not target.exists():
-            shutil.move(str(source), str(target))
-    decky.logger.info("took over the data of %s", OLD_NAME)
-
-
 class Plugin:
-    #: Why the plugin is not running, for the panel.
-    blocked = ""
-
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
@@ -96,13 +69,6 @@ class Plugin:
         self.settings_dir.mkdir(parents=True, exist_ok=True)
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
 
-        # Both would act as the same device, and overwrite each other's work.
-        while _old_plugin_installed():
-            self.blocked = RENAMED
-            await asyncio.sleep(3)
-        await asyncio.to_thread(_adopt_old_data, self.settings_dir, self.runtime_dir)
-        self.blocked = ""
-
         self.store = Store(self.settings_dir / "state.json", platform_name="linux", kind=KIND_HANDHELD)
         self.db = GameDB.load(PLUGIN_DIR / "data" / "gamedb.json")
         decky.logger.info("loaded %d game(s) from the save database", len(self.db))
@@ -112,6 +78,14 @@ class Plugin:
             self.store, self.db, logger=decky.logger.info, wiki=self.wiki
         )
         self.pairing = PairingManager()
+        self.client = SyncClient(self.store, self.provider, self.runtime_dir, logger=decky.logger.info)
+        self.matcher = Matcher(
+            self.store,
+            self.client,
+            on_change=self._on_match,
+            on_paired=self._on_peer_paired,
+            logger=decky.logger.info,
+        )
         self.server = SyncServer(
             self.store,
             self.provider,
@@ -120,8 +94,8 @@ class Plugin:
             logger=decky.logger.info,
             on_peer_paired=self._on_peer_paired,
             on_remote_change=self._on_remote_change,
+            matcher=self.matcher,
         )
-        self.client = SyncClient(self.store, self.provider, self.runtime_dir, logger=decky.logger.info)
         self.engine = SyncEngine(self.store, self.provider, self.client, logger=decky.logger.info)
         self.discovery: Optional[DiscoveryService] = None
         self.auto = AutoSync(
@@ -156,6 +130,7 @@ class Plugin:
         decky.logger.info("LAN Save Sync unloading")
         if getattr(self, "auto", None):
             await self.auto.stop()
+            await self.matcher.stop()
         if getattr(self, "discovery", None):
             await self.discovery.stop()
         if getattr(self, "server", None):
@@ -210,6 +185,9 @@ class Plugin:
         self.auto.peers_changed()
         asyncio.create_task(decky.emit(EVT_PEERS))
 
+    def _on_match(self, match: Match):
+        asyncio.create_task(decky.emit(EVT_MATCH, match.to_dict()))
+
     def _on_peer_paired(self, peer: Dict[str, Any]):
         self._on_peers_changed()
         asyncio.create_task(
@@ -261,8 +239,6 @@ class Plugin:
     # ------------------------------------------------------------------
 
     async def get_status(self) -> Dict[str, Any]:
-        if self.blocked:
-            return {"ok": False, "error": self.blocked}
         discovered = []
         if self.discovery:
             paired_ids = set(self.store.peers)
@@ -286,6 +262,7 @@ class Plugin:
             ],
             "discovered": discovered,
             "pairing": session.to_dict() if session else None,
+            "match": self.matcher.to_dict(),
             "database_size": len(self.db),
             "wiki_cache_size": len(self.wiki),
         }
@@ -389,6 +366,7 @@ class Plugin:
     # ------------------------------------------------------------------
 
     async def start_pairing(self) -> Dict[str, Any]:
+        """Show a code, for a storage to add this device with it."""
         session = self.pairing.start()
         decky.logger.info("pairing window open for %d seconds", session.seconds_remaining)
         return {"ok": True, "pairing": session.to_dict(), "port": self.server.port}
@@ -397,16 +375,22 @@ class Plugin:
         self.pairing.cancel()
         return {"ok": True}
 
-    async def pair_with(self, address: str, port: int, code: str) -> Dict[str, Any]:
-        """Pair with a device that is showing a code (the Windows app)."""
+    async def request_pairing(self, address: str, port: int) -> Dict[str, Any]:
+        """Ask another device to pair. Both then show a number to accept."""
         try:
-            peer = await self.client.pair(address, int(port), code)
-            self._on_peers_changed()
-            return {"ok": True, "peer": {k: v for k, v in peer.items() if k != "token"}}
+            match = await self.matcher.start(address, int(port))
+            return {"ok": True, "match": match.to_dict()}
         except (PeerUnavailable, ProtocolError) as exc:
             return self._error(exc)
         except Exception as exc:
-            decky.logger.error("pair_with failed: %s", traceback.format_exc())
+            decky.logger.error("request_pairing failed: %s", traceback.format_exc())
+            return self._error(exc)
+
+    async def answer_pairing(self, accept: bool) -> Dict[str, Any]:
+        try:
+            self.matcher.answer(accept)
+            return {"ok": True}
+        except ProtocolError as exc:
             return self._error(exc)
 
     async def unpair(self, device_id: str) -> Dict[str, Any]:
@@ -556,7 +540,7 @@ class Plugin:
         async def answers(peer: Dict[str, Any]) -> bool:
             try:
                 await asyncio.wait_for(
-                    self.client.probe(peer["address"], int(peer["port"])), LAUNCH_PROBE_TIMEOUT
+                    self.client.probe(peer), LAUNCH_PROBE_TIMEOUT
                 )
                 return True
             except (asyncio.TimeoutError, PeerUnavailable, ProtocolError, KeyError, ValueError):
@@ -660,10 +644,7 @@ class Plugin:
 
     def _backups(self, game_key: str) -> List[Dict[str, Any]]:
         root = self.runtime_dir / "backups"
-        entry = self.provider.get(game_key)
-        # Before version 0.6 they were filed under the game's name.
-        older = list_backups(root, entry.name_key) if entry and entry.name_key else []
-        return list_backups(root, game_key) + older
+        return list_backups(root, game_key)
 
     async def get_backups(self, game_key: str) -> Dict[str, Any]:
         return {

@@ -96,7 +96,6 @@ class DiscoveredPeer:
     version: str = ""
     protocol: int = 1
     last_seen: float = 0.0
-    #: Empty for versions that do not say.
     kind: str = ""
 
     @property

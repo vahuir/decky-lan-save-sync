@@ -21,6 +21,46 @@ from savesync_win import running, startup  # noqa: E402
 from savesync_win.app import SaveSyncApp  # noqa: E402
 
 
+class OtherSitesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_other_sites_cannot_use_the_interface(self):
+        async def ok(_request):
+            return web.json_response({})
+
+        app = web.Application(middlewares=[win_app._only_our_page])
+        app.router.add_post("/api/pair", ok)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        ours = f"127.0.0.1:{client.port}"
+        for headers, status in (
+            ({}, 200),
+            ({"Origin": f"http://{ours}"}, 200),
+            ({"Origin": "https://example.com"}, 403),
+            ({"Origin": "null"}, 403),
+            ({"Origin": "http://127.0.0.1:9"}, 403),
+            ({"Host": "example.com", "Origin": "http://example.com"}, 403),
+        ):
+            with self.subTest(headers):
+                response = await client.post("/api/pair", data="{}", headers=headers)
+                self.assertEqual(response.status, status)
+
+
+class PortTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_copies_never_share_a_port(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.dict("os.environ", {"LOCALAPPDATA": folder}):
+                first, second = SaveSyncApp(), SaveSyncApp()
+        with mock.patch.object(win_app, "UI_PORT", 0):
+            await first._start_ui()
+        self.addAsyncCleanup(first._ui_runner.cleanup)
+        taken = first._ui_runner.addresses[0][1]
+        with mock.patch.object(win_app, "UI_PORT", taken):
+            await second._start_ui()
+        self.addAsyncCleanup(second._ui_runner.cleanup)
+        self.assertNotEqual(second._ui_runner.addresses[0][1], taken)
+        self.assertEqual(second.ui_port, second._ui_runner.addresses[0][1])
+
+
 class FileChoiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -111,7 +151,7 @@ class RunningGamesTests(unittest.TestCase):
 class StartupTests(unittest.TestCase):
     """Against the real registry, in a key of its own."""
 
-    BASE = r"Software\LocalSavesSyncTest"
+    BASE = r"Software\LANSaveSyncTest"
 
     def setUp(self):
         self.command = '"C:\\one\\LANSaveSync.exe" --no-browser'

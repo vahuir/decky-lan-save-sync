@@ -22,6 +22,7 @@ from savesync.autosync import AutoSync  # noqa: E402
 from savesync.client import SyncClient  # noqa: E402
 from savesync.gamedb import GameDB  # noqa: E402
 from savesync.manifest import build_manifest  # noqa: E402
+from savesync.matching import Matcher  # noqa: E402
 from savesync.pairing import PairingManager  # noqa: E402
 from savesync.provider import GameEntry  # noqa: E402
 from savesync.rules import combine  # noqa: E402
@@ -115,8 +116,11 @@ class Device:
         self.store.device_name = name
         self.provider = StubProvider(self.store, self.saves, games)
         self.pairing = PairingManager()
-        self.server = SyncServer(self.store, self.provider, self.pairing, self.work)
         self.client = SyncClient(self.store, self.provider, self.work)
+        self.matcher = Matcher(self.store, self.client)
+        self.server = SyncServer(
+            self.store, self.provider, self.pairing, self.work, matcher=self.matcher
+        )
         self.engine = SyncEngine(self.store, self.provider, self.client)
         self.port = 0
 
@@ -124,6 +128,7 @@ class Device:
         self.port = await self.server.start(0, host="127.0.0.1")
 
     async def stop(self):
+        await self.matcher.stop()
         await self.server.stop()
 
     def write_save(self, game_key: str, relpath: str, content: str):
@@ -170,7 +175,7 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
     # -- handshake ---------------------------------------------------------
 
     async def test_probe_reports_device_info(self):
-        info = await self.pc.client.probe("127.0.0.1", self.deck.port)
+        info = await self.pc.client.probe(await self._pair())
         self.assertEqual(info["device_name"], "Steam Deck")
         self.assertEqual(info["platform"], "linux")
         self.assertEqual(info["protocol"], protocol.PROTOCOL_VERSION)
@@ -197,11 +202,13 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_unauthenticated_requests_are_refused(self):
         import aiohttp
 
-        url = f"http://127.0.0.1:{self.deck.port}{protocol.EP_GAMES}"
+        url = f"https://127.0.0.1:{self.deck.port}{protocol.EP_GAMES}"
         async with aiohttp.ClientSession() as session:
-            async with session.get(url) as response:
+            async with session.get(url, ssl=False) as response:
                 self.assertEqual(response.status, 401)
-            async with session.get(url, headers={"Authorization": "Bearer nope"}) as response:
+            async with session.get(
+                url, headers={"Authorization": "Bearer nope"}, ssl=False
+            ) as response:
                 self.assertEqual(response.status, 401)
 
     # -- transfer ----------------------------------------------------------
@@ -467,30 +474,14 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pc.read_save("balatro", "save.jkr"), "deck progress")
         self._assert_settings_untouched()
 
-    async def test_upload_to_a_version_without_rules_is_refused(self):
-        """It would delete its copy of every file we leave out."""
-        peer = await self._with_settings()
-        self.pc.store.set_game_rules("balatro", ["*.ini"])
-        detail = self.pc.client.remote_manifest_detail
-
-        async def old_version(*args):
-            manifest, envelope = await detail(*args)
-            envelope.pop("excludes")
-            return manifest.without(("*.ini",)), envelope
-
-        self.pc.client.remote_manifest_detail = old_version
-        with self.assertRaises(protocol.ProtocolError):
-            await self.pc.engine.sync_game(peer, "balatro")
-        self._assert_settings_untouched()
-
     async def test_invalid_rules_header_is_refused(self):
         import aiohttp
 
         peer = await self._with_settings()
-        url = f"http://127.0.0.1:{self.deck.port}/api/v1/games/balatro/archive"
+        url = f"https://127.0.0.1:{self.deck.port}/api/v1/games/balatro/archive"
         headers = {"Authorization": f"Bearer {peer['token']}", protocol.HEADER_RULES: "{nope"}
         async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=b"", headers=headers) as response:
+            async with session.post(url, data=b"", headers=headers, ssl=False) as response:
                 self.assertEqual(response.status, 400)
         self._assert_settings_untouched()
 
@@ -530,6 +521,18 @@ class SyncIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pc.store.peers, {})
         self.assertEqual(self.deck.store.peers, {})
 
+
+
+class PortTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_programs_never_share_a_port(self):
+        with tempfile.TemporaryDirectory() as folder:
+            first, second = [Device(Path(folder) / n, n, "linux", {}) for n in ("a", "b")]
+            port = await first.server.start(0, "127.0.0.1")
+            try:
+                self.assertNotEqual(await second.server.start(port, "127.0.0.1"), port)
+            finally:
+                await second.server.stop()
+                await first.server.stop()
 
 
 class SeveralDevicesTests(unittest.IsolatedAsyncioTestCase):

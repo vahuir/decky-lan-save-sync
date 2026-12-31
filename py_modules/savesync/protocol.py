@@ -10,11 +10,20 @@ API_PREFIX = "/api/v1"
 # Endpoints.
 EP_INFO = f"{API_PREFIX}/info"
 EP_PAIR = f"{API_PREFIX}/pair"
+EP_PAIR_CONFIRM = f"{API_PREFIX}/pair/confirm"
+EP_MATCH = f"{API_PREFIX}/match"
+EP_MATCH_REVEAL = f"{API_PREFIX}/match/reveal"
+EP_MATCH_ANSWER = f"{API_PREFIX}/match/answer"
 EP_UNPAIR = f"{API_PREFIX}/unpair"
 EP_GAMES = f"{API_PREFIX}/games"
 EP_RUNNING = "/api/v1/running"
 EP_MANIFEST = f"{API_PREFIX}/games/{{game_key}}/manifest"
 EP_ARCHIVE = f"{API_PREFIX}/games/{{game_key}}/archive"
+
+#: What a device that is not paired can use. The rest needs a token.
+OPEN_ENDPOINTS = (
+    EP_INFO, EP_PAIR, EP_PAIR_CONFIRM, EP_MATCH, EP_MATCH_REVEAL, EP_MATCH_ANSWER
+)
 
 HEADER_TOKEN = "Authorization"
 HEADER_DEVICE = "X-SaveSync-Device"
@@ -52,6 +61,10 @@ class ProtocolError(Exception):
 
 class AuthError(Exception):
     """Raised when a request is unauthenticated or the token is unknown."""
+
+
+class IdentityError(ProtocolError):
+    """Raised when a device is not the one that was paired."""
 
 
 class PeerUnavailable(Exception):

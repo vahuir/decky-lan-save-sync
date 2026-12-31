@@ -1,28 +1,36 @@
-"""Client half of the sync: talks to a paired peer's :class:`SyncServer`."""
+"""Client half of the sync: talks to a paired peer's :class:`SyncServer`.
+
+Every request goes through :meth:`SyncClient._request`, which refuses to send
+anything until the other end has proven to hold the expected certificate.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import secrets
-import tempfile
+import ssl
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
 
 import aiohttp
 
-from . import protocol
+from . import pake, protocol
 from .archive import apply_archive, backup_directory, pack_directory
 from .identity import split_key
 from .manifest import Manifest
-from .protocol import AuthError, PeerUnavailable, ProtocolError
+from .pairing import is_device_id, party_id
+from .protocol import AuthError, IdentityError, PeerUnavailable, ProtocolError
 from .rules import Rules, combine, to_header
+from .tls import is_fingerprint, stranger_context
 from .util import slugify
-from .version import PROTOCOL_VERSION, VERSION
+from .version import PROTOCOL_VERSION
 
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=None, connect=6, sock_read=120)
 PROBE_TIMEOUT = aiohttp.ClientTimeout(total=6)
+NONSENSE = "that device gave an answer that makes no sense"
 
 
 class SyncClient:
@@ -40,9 +48,50 @@ class SyncClient:
 
     # -- helpers -----------------------------------------------------------
 
-    @staticmethod
-    def _base(address: str, port: int) -> str:
-        return f"http://{address}:{port}"
+    @contextlib.asynccontextmanager
+    async def _request(
+        self,
+        method: str,
+        address: str,
+        port: int,
+        path: str,
+        fingerprint: Any,
+        timeout: aiohttp.ClientTimeout = DEFAULT_TIMEOUT,
+        **options: Any,
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
+        """Ask the holder of that certificate, and nobody else.
+
+        aiohttp compares it once connected, before it sends the request.
+        """
+        if not is_fingerprint(fingerprint):
+            raise IdentityError("pair with that device again")
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.request(
+                    method,
+                    f"https://{address}:{port}{path}",
+                    ssl=aiohttp.Fingerprint(bytes.fromhex(fingerprint)),
+                    allow_redirects=False,
+                    **options,
+                ) as response:
+                    yield response
+        except aiohttp.ServerFingerprintMismatch as exc:
+            raise IdentityError(
+                f"the device at {address} is not the one you paired with. If you reinstalled "
+                "it, unpair it and pair it again."
+            ) from exc
+        except aiohttp.ClientError as exc:
+            raise PeerUnavailable(f"could not reach {address}:{port}: {exc}") from exc
+        except asyncio.TimeoutError as exc:
+            raise PeerUnavailable(f"{address}:{port} did not respond") from exc
+
+    def _ask(self, peer: Dict[str, Any], method: str, path: str, headers=None, **options: Any):
+        """The same, to a paired device and with its token."""
+        address, port = self._endpoint(peer)
+        headers = {**self._auth_headers(peer), **(headers or {})}
+        return self._request(
+            method, address, port, path, peer.get("fingerprint"), headers=headers, **options
+        )
 
     def _auth_headers(self, peer: Dict[str, Any]) -> Dict[str, str]:
         return {
@@ -69,21 +118,14 @@ class SyncClient:
                 detail = str(body.get("error", ""))
             raise ProtocolError(detail or f"peer returned HTTP {response.status}")
 
-    # -- unauthenticated ---------------------------------------------------
+    # -- before pairing ----------------------------------------------------
 
-    async def probe(self, address: str, port: int) -> Dict[str, Any]:
-        """Fetch ``/info`` from a device we may not be paired with yet."""
-        url = self._base(address, port) + protocol.EP_INFO
-        try:
-            async with aiohttp.ClientSession(timeout=PROBE_TIMEOUT) as session:
-                async with session.get(url) as response:
-                    await self._raise_for_status(response)
-                    payload = await response.json()
-        except aiohttp.ClientError as exc:
-            raise PeerUnavailable(f"could not reach {address}:{port}: {exc}") from exc
-        except asyncio.TimeoutError as exc:
-            raise PeerUnavailable(f"{address}:{port} did not respond") from exc
-
+    async def _info(self, address: str, port: int, fingerprint: Any) -> Dict[str, Any]:
+        async with self._request(
+            "GET", address, port, protocol.EP_INFO, fingerprint, PROBE_TIMEOUT
+        ) as response:
+            await self._raise_for_status(response)
+            payload = await response.json()
         remote_protocol = int(payload.get("protocol", 0))
         if remote_protocol != PROTOCOL_VERSION:
             raise ProtocolError(
@@ -92,35 +134,109 @@ class SyncClient:
             )
         return payload
 
-    async def pair(self, address: str, port: int, code: str) -> Dict[str, Any]:
-        """Submit a pairing code shown on the peer, and store the token."""
-        info = await self.probe(address, port)
-        url = self._base(address, port) + protocol.EP_PAIR
-        body = {
-            "code": code,
-            "device_id": self.store.device_id,
-            "device_name": self.store.device_name,
-            "platform": self.store.platform,
-            "kind": self.store.kind,
-            "port": int(self.store.get_setting("port")),
-            "version": VERSION,
-        }
+    async def probe(self, peer: Dict[str, Any]) -> Dict[str, Any]:
+        """Whether a paired device is there, and it is really that one."""
+        address, port = self._endpoint(peer)
+        return await self._info(address, port, peer.get("fingerprint"))
+
+    @staticmethod
+    async def _certificate_at(address: str, port: int) -> str:
+        """The fingerprint of whoever answers there, not to be trusted yet."""
         try:
-            async with aiohttp.ClientSession(timeout=PROBE_TIMEOUT) as session:
-                async with session.post(url, json=body) as response:
-                    await self._raise_for_status(response)
-                    payload = await response.json()
-        except aiohttp.ClientError as exc:
-            raise PeerUnavailable(str(exc)) from exc
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(address, port, ssl=stranger_context()),
+                PROBE_TIMEOUT.total,
+            )
+        except ssl.SSLError as exc:
+            raise ProtocolError(
+                "that device does not encrypt its connections. Update LAN Save Sync on it."
+            ) from exc
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise PeerUnavailable(f"could not reach {address}:{port}: {exc}") from exc
+        try:
+            certificate = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
+        finally:
+            writer.close()
+        return hashlib.sha256(certificate).hexdigest()
+
+    async def meet(self, address: str, port: int) -> Tuple[str, Dict[str, Any]]:
+        """The certificate and description of a device that is not paired yet."""
+        fingerprint = await self._certificate_at(address, port)
+        info = await self._info(address, port, fingerprint)
+        if not is_device_id(info.get("device_id")):
+            raise ProtocolError(NONSENSE)
+        return fingerprint, info
+
+    async def post_to(
+        self, address: str, port: int, fingerprint: str, path: str, body: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Send something to the device met there, as long as it is still the same."""
+        async with self._request(
+            "POST", address, port, path, fingerprint, PROBE_TIMEOUT, json=body
+        ) as response:
+            await self._raise_for_status(response)
+            try:
+                payload = await response.json()
+            except ValueError as exc:
+                raise ProtocolError(NONSENSE) from exc
+        if not isinstance(payload, dict):
+            raise ProtocolError(NONSENSE)
+        return payload
+
+    async def pair(self, address: str, port: int, code: str) -> Dict[str, Any]:
+        """Pair using the code shown on the peer, which is never sent.
+
+        The certificate seen here goes into the exchange. If it were not the
+        peer's, but of someone in between, the proofs would not match.
+        """
+        fingerprint, info = await self.meet(address, port)
+        device_id = info["device_id"]
+        party = pake.Party(code.strip(), is_a=True)
+        ours = self.store.identity.fingerprint
+        answer = await self.post_to(
+            address, port, fingerprint, protocol.EP_PAIR,
+            {
+                "device_id": self.store.device_id,
+                "fingerprint": ours,
+                "share": party.share.hex(),
+            },
+        )
+        try:
+            keys = party.finish(
+                party_id(ours, self.store.device_id),
+                party_id(fingerprint, device_id),
+                bytes.fromhex(answer["share"]),
+            )
+            exchange = str(answer["exchange"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ProtocolError(NONSENSE) from exc
+        answer = await self.post_to(
+            address, port, fingerprint, protocol.EP_PAIR_CONFIRM,
+            {
+                "exchange": exchange,
+                "proof": keys.confirm_a.hex(),
+                "device_name": self.store.device_name,
+                "platform": self.store.platform,
+                "kind": self.store.kind,
+                "port": int(self.store.get_setting("port")),
+            },
+        )
+        try:
+            proven = pake.matches(bytes.fromhex(answer["proof"]), keys.confirm_b)
+        except (KeyError, TypeError, ValueError):
+            proven = False
+        if not proven:
+            raise IdentityError("that device could not prove that it showed the code")
 
         peer = self.store.add_peer(
-            device_id=payload["device_id"],
-            name=payload.get("device_name") or info.get("device_name") or "Unknown",
-            token=payload["token"],
-            platform_name=payload.get("platform", ""),
+            device_id=device_id,
+            name=str(info.get("device_name") or "Unknown"),
+            token=pake.token_from(keys.shared),
+            platform_name=str(info.get("platform") or ""),
             address=address,
             port=port,
-            kind=str(payload.get("kind") or ""),
+            kind=str(info.get("kind") or ""),
+            fingerprint=fingerprint,
         )
         self._log(f"paired with {peer['name']} at {address}:{port}")
         return peer
@@ -128,15 +244,9 @@ class SyncClient:
     # -- authenticated -----------------------------------------------------
 
     async def remote_games(self, peer: Dict[str, Any]) -> Dict[str, Any]:
-        address, port = self._endpoint(peer)
-        url = self._base(address, port) + protocol.EP_GAMES
-        try:
-            async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
-                async with session.get(url, headers=self._auth_headers(peer)) as response:
-                    await self._raise_for_status(response)
-                    return await response.json()
-        except aiohttp.ClientError as exc:
-            raise PeerUnavailable(str(exc)) from exc
+        async with self._ask(peer, "GET", protocol.EP_GAMES) as response:
+            await self._raise_for_status(response)
+            return await response.json()
 
     async def link_options(self, peers: List[Dict[str, Any]], game_key: str) -> List[Dict[str, Any]]:
         """Games on other devices that this one could be, the likeliest first.
@@ -174,19 +284,13 @@ class SyncClient:
         )
 
     async def running_games(self, peer: Dict[str, Any]) -> Set[str]:
-        """The games open on the peer. Versions before 0.5.1 cannot tell."""
-        address, port = self._endpoint(peer)
-        url = self._base(address, port) + protocol.EP_RUNNING
-        try:
-            async with aiohttp.ClientSession(timeout=PROBE_TIMEOUT) as session:
-                async with session.get(url, headers=self._auth_headers(peer)) as response:
-                    if response.status == 404:
-                        return set()
-                    await self._raise_for_status(response)
-                    payload = await response.json()
-                    return {str(game_key) for game_key in payload.get("running") or []}
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            raise PeerUnavailable(str(exc) or "no answer") from exc
+        """The games open on the peer."""
+        async with self._ask(
+            peer, "GET", protocol.EP_RUNNING, timeout=PROBE_TIMEOUT
+        ) as response:
+            await self._raise_for_status(response)
+            payload = await response.json()
+            return {str(game_key) for game_key in payload.get("running") or []}
 
     async def remote_manifest_detail(
         self, peer: Dict[str, Any], game_key: str
@@ -199,22 +303,16 @@ class SyncClient:
         The manifest is ``None`` when the peer has the game but its user turned
         sync off for it; the envelope then says ``disabled``.
         """
-        address, port = self._endpoint(peer)
-        url = self._base(address, port) + f"/api/v1/games/{game_key}/manifest"
-        try:
-            async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
-                async with session.get(url, headers=self._auth_headers(peer)) as response:
-                    if response.status == 404:
-                        with contextlib.suppress(ValueError, aiohttp.ContentTypeError):
-                            payload = await response.json()
-                            if isinstance(payload, dict) and payload.get("disabled"):
-                                return None, payload
-                        return None
-                    await self._raise_for_status(response)
+        async with self._ask(peer, "GET", f"/api/v1/games/{game_key}/manifest") as response:
+            if response.status == 404:
+                with contextlib.suppress(ValueError, aiohttp.ContentTypeError):
                     payload = await response.json()
-                    return Manifest.from_dict(payload), payload
-        except aiohttp.ClientError as exc:
-            raise PeerUnavailable(str(exc)) from exc
+                    if isinstance(payload, dict) and payload.get("disabled"):
+                        return None, payload
+                return None
+            await self._raise_for_status(response)
+            payload = await response.json()
+            return Manifest.from_dict(payload), payload
 
     async def remote_manifest(self, peer: Dict[str, Any], game_key: str) -> Optional[Manifest]:
         """The peer's manifest, or ``None`` if it does not have that game."""
@@ -233,21 +331,21 @@ class SyncClient:
         if entry is None or not entry.save_path:
             raise ProtocolError(f"{game_key} has no resolved save folder on this device")
 
-        address, port = self._endpoint(peer)
-        url = self._base(address, port) + f"/api/v1/games/{game_key}/archive"
         incoming = self.work_dir / "incoming"
         incoming.mkdir(parents=True, exist_ok=True)
         bundle = incoming / f"{game_key}-{secrets.token_hex(8)}.tar.gz"
 
         try:
-            async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
-                async with session.get(
-                    url, headers={**self._auth_headers(peer), **self._rules_header(rules)}
-                ) as response:
-                    await self._raise_for_status(response)
-                    with open(bundle, "wb") as handle:
-                        async for chunk in response.content.iter_chunked(1 << 16):
-                            handle.write(chunk)
+            async with self._ask(
+                peer,
+                "GET",
+                f"/api/v1/games/{game_key}/archive",
+                headers=self._rules_header(rules),
+            ) as response:
+                await self._raise_for_status(response)
+                with open(bundle, "wb") as handle:
+                    async for chunk in response.content.iter_chunked(1 << 16):
+                        handle.write(chunk)
 
             if game_key in self.store.running_games:
                 # The player did not wait for it.
@@ -287,8 +385,6 @@ class SyncClient:
                 "backup": backup_path,
                 "digest": manifest.digest,
             }
-        except aiohttp.ClientError as exc:
-            raise PeerUnavailable(str(exc)) from exc
         finally:
             with contextlib.suppress(OSError):
                 bundle.unlink()
@@ -301,8 +397,6 @@ class SyncClient:
         if entry is None or not entry.save_path:
             raise ProtocolError(f"{game_key} has no resolved save folder on this device")
 
-        address, port = self._endpoint(peer)
-        url = self._base(address, port) + f"/api/v1/games/{game_key}/archive"
         outgoing = self.work_dir / "outgoing"
         outgoing.mkdir(parents=True, exist_ok=True)
         bundle = outgoing / f"{game_key}-{secrets.token_hex(8)}.tar.gz"
@@ -314,17 +408,22 @@ class SyncClient:
                 bundle,
                 rules=rules,
             )
-            headers = {**self._auth_headers(peer), **self._rules_header(rules)}
+            headers = self._rules_header(rules)
             headers["Content-Type"] = "application/gzip"
             headers[protocol.HEADER_NAMES] = json.dumps(
                 {"game": entry.app_name, "user": entry.user_name}
             )
 
-            async with aiohttp.ClientSession(timeout=DEFAULT_TIMEOUT) as session:
-                with open(bundle, "rb") as handle:
-                    async with session.post(url, data=handle, headers=headers) as response:
-                        await self._raise_for_status(response)
-                        payload = await response.json()
+            with open(bundle, "rb") as handle:
+                async with self._ask(
+                    peer,
+                    "POST",
+                    f"/api/v1/games/{game_key}/archive",
+                    headers=headers,
+                    data=handle,
+                ) as response:
+                    await self._raise_for_status(response)
+                    payload = await response.json()
 
             # Digest is read from disk, so no provider sweep is needed here;
             # this runs inside the sync-all loop.
@@ -345,8 +444,6 @@ class SyncClient:
                 "backup": payload.get("backup", ""),
                 "digest": manifest.digest,
             }
-        except aiohttp.ClientError as exc:
-            raise PeerUnavailable(str(exc)) from exc
         finally:
             with contextlib.suppress(OSError):
                 bundle.unlink()
@@ -354,11 +451,10 @@ class SyncClient:
     async def unpair(self, peer: Dict[str, Any]) -> bool:
         """Tell the peer to forget us, then forget it. Best effort."""
         try:
-            address, port = self._endpoint(peer)
-            url = self._base(address, port) + protocol.EP_UNPAIR
-            async with aiohttp.ClientSession(timeout=PROBE_TIMEOUT) as session:
-                async with session.post(url, headers=self._auth_headers(peer)) as response:
-                    await self._raise_for_status(response)
+            async with self._ask(
+                peer, "POST", protocol.EP_UNPAIR, timeout=PROBE_TIMEOUT
+            ) as response:
+                await self._raise_for_status(response)
         except Exception as exc:
             # The peer may be offline; still drop it locally.
             self._log(f"remote unpair failed ({exc}); removing locally anyway")

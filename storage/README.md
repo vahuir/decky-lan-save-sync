@@ -30,19 +30,32 @@ python3 -m venv .venv
 docker build -f storage/Dockerfile -t lansavesync-storage .
 docker run -d --name savesync --restart unless-stopped --network host \
   -v /srv/saves:/data lansavesync-storage
-docker exec savesync python -m savesync_storage pair
+```
+
+To add a device, with the code that it shows:
+
+```bash
+docker exec savesync python -m savesync_storage pair 123456
 ```
 
 `--network host` is needed: devices find each other with broadcasts, which do not reach a
 container's own network. Docker Desktop on Windows and macOS does not pass them on, so
 use one of the other ways there.
 
+## Add your devices
+
+Devices can only be added from here, so nobody else on the network can get in:
+
+1. On the device, open LAN Save Sync and choose the storage in the list, or *Show a code for a
+   storage*.
+2. Here, with the storage running, run `LANSaveSync-storage pair` followed by that code.
+
 ## Commands
 
 | Command | What it does |
 |---------|--------------|
 | `run` | Start it. The default. `--name` and `--port` are remembered. |
-| `pair` | Show a code. Enter it on the other device, under the storage's name. |
+| `pair CODE` | Add the device that is showing this code. If the storage does not find it, add `--address` and its IP. |
 | `status` | The paired devices, and where the saves are. |
 | `games` | What it is keeping. |
 | `versions GAME` | The older versions of a game. |
@@ -61,9 +74,10 @@ use one of the other ways there.
 saves/<Steam account>/<game>/     the newest version, as plain files
 backups/<Steam account>.<game>/   the last 30 versions it replaced
 state.json                        paired devices and sync history
+device.pem                        what proves to them that this is your storage
 ```
 
-`state.json` holds the keys of the paired devices, so do not share it.
+Do not share the last two. Without `device.pem` you have to pair your devices again.
 
 ## Start with the computer
 

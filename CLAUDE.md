@@ -179,6 +179,19 @@ validate every member (no absolute paths, no `..`, no links, no device nodes), b
 save to `runtime/backups/<game>/<timestamp>.tar.gz`, then move into place. A rejected archive must
 leave the live save untouched. Do not weaken this path.
 
+### Encryption and pairing
+
+Everything between devices is TLS 1.3 with self-signed certificates (`tls.py`), checked by
+fingerprint. Discovery can be spoofed, so an address proves nothing: every request must go
+through `SyncClient._request`, which refuses a peer without the paired fingerprint before sending
+anything. Devices with a screen pair by
+accepting the same number on both (`matching.py`); the commitment and the need for both answers are
+what make it safe. A storage has no screen: the device shows a code and the storage is told it, never
+the other way round. That code is only ever used in SPAKE2 (`pake.py`), with both fingerprints in it.
+`p256.py` exists because Decky's Python has `ssl` but no way to create a key. Do not add
+dependencies for it, and do not use it for anything but certificates and pairing.
+`tests/test_tls.py` and `tests/test_matching.py` play the attacker.
+
 ### Wire protocol
 
 Documented in [docs/PROTOCOL.md](docs/PROTOCOL.md) — keep it in sync with `protocol.py`, `server.py`
@@ -193,16 +206,12 @@ across a mismatch.
 methods (add a backend method → add its `callable` here and its types in `src/types.ts`).
 `src/steam.ts` touches undocumented Steam globals (`appStore`, `SteamClient`) to detect games
 starting/stopping — every lookup there is guarded so a Valve change degrades auto-sync instead of
-breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync_event` and
-`savesync_conflict` events; the names are duplicated in `main.py` and `src/index.tsx`.
+breaking the plugin. The backend pushes `savesync_peers_changed`, `savesync_sync_event`,
+`savesync_conflict` and `savesync_match` events; the names are duplicated in `main.py` and `src/index.tsx`.
 
 ## Conventions
 
-- The project was called Local Saves Sync up to 0.6.0. `main.py` takes over the data Decky kept
-  under that name, and waits while the old plugin is still installed, since both would act as one
-  device. The companion's data folder is still `LocalSavesSync`, to keep existing pairings.
-  The storage was called receiver, and `cli.default_data` still finds its old folder. `savesync` stays
-  as the internal name.
+- `savesync` is the internal name.
 - `data/gamedb.json`: keys are slugified game names, kept **alphabetical**, paths use forward
   slashes and start with a known placeholder. `tests/test_gamedb.py` enforces all of this.
 - Tests are stdlib `unittest` (no pytest dependency) and each inserts `py_modules` on `sys.path`.

@@ -120,7 +120,7 @@ jobs:
           Start-Sleep -Seconds 12
           if ($proc.HasExited) {
             Write-Error "LANSaveSync.exe exited early with code $($proc.ExitCode)"
-            Get-Content "$env:LOCALAPPDATA\LocalSavesSync\savesync.log" -Tail 40
+            Get-Content "$env:LOCALAPPDATA\LANSaveSync\savesync.log" -Tail 40
             exit 1
           }
           $response = Invoke-WebRequest -Uri http://127.0.0.1:42139/api/status -UseBasicParsing

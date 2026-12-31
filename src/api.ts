@@ -6,6 +6,7 @@ import type {
   Game,
   LaunchState,
   LinkOption,
+  Match,
   Result,
   SaveListing,
   Settings,
@@ -41,12 +42,15 @@ export const setSyncRules =
 export const lookupOnline =
   callable<[game_key: string], Result<{ resolved: string[] }>>("lookup_online");
 
+/** Shows a code, for a storage to add this device with it. */
 export const startPairing = callable<[], Result<{ pairing: Status["pairing"]; port: number }>>(
   "start_pairing",
 );
 export const cancelPairing = callable<[], Result<{}>>("cancel_pairing");
-export const pairWith =
-  callable<[address: string, port: number, code: string], Result<{}>>("pair_with");
+/** Asks a device to pair. Both then show a number that has to be accepted. */
+export const requestPairing =
+  callable<[address: string, port: number], Result<{ match: Match }>>("request_pairing");
+export const answerPairing = callable<[accept: boolean], Result<{}>>("answer_pairing");
 export const unpair = callable<[device_id: string], Result<{}>>("unpair");
 export const refreshPeers = callable<[], Result<{}>>("refresh_peers");
 

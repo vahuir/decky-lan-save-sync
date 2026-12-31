@@ -3,7 +3,9 @@
 Both the Decky plugin and the Windows companion run this identical server, so
 either side can pull from or push to the other.
 
-Authentication: every endpoint except ``/info`` and ``/pair`` requires the
+Everything goes over TLS, with a certificate the peers got when they paired.
+
+Authentication: every endpoint but those used to pair requires the
 bearer token established during pairing. Tokens are compared in constant time
 and are per-peer, so revoking one device does not affect the others.
 """
@@ -18,19 +20,22 @@ import secrets
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 from aiohttp import web
 
 from . import protocol, rules as sync_rules
 from .archive import apply_archive, backup_directory, pack_directory
 from .manifest import Manifest, build_manifest
-from .pairing import PairingManager, generate_token
+from .matching import Matcher
+from .pairing import PairingManager, is_device_id, party_id
 from .state import DEFAULT_PORT
 from .state import SaveBusy
-from .version import PROTOCOL_VERSION, VERSION
+from .tls import is_fingerprint
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB ceiling on a single save
+
+MAX_PAIRING_BYTES = 16 * 1024
 
 # Typed request keys landed in newer aiohttp; the version bundled with Decky
 # predates them, so fall back to a plain string key there.
@@ -40,6 +45,27 @@ except AttributeError:  # pragma: no cover - older aiohttp
     PEER_KEY = "savesync_peer"  # type: ignore[assignment]
 
 
+async def _small_json(request: web.Request) -> dict:
+    """A JSON object from someone who has not proven anything yet."""
+    data = b""
+    async for chunk in request.content.iter_chunked(4096):
+        data += chunk
+        if len(data) > MAX_PAIRING_BYTES:
+            raise ValueError("too long")
+    return dict(json.loads(data))
+
+
+def _is_device(device_id: object, fingerprint: object) -> bool:
+    return is_device_id(device_id) and is_fingerprint(fingerprint)
+
+
+def _unhex(value: object) -> bytes:
+    try:
+        return bytes.fromhex(value) if isinstance(value, str) else b""
+    except ValueError:
+        return b""
+
+
 def _exclusive(writing: bool):
     """Run an archive handler while nothing else is changing that save."""
 
@@ -47,7 +73,7 @@ def _exclusive(writing: bool):
         @functools.wraps(handler)
         async def guarded(self, request: web.Request) -> web.StreamResponse:
             if request.match_info["game_key"] in self.store.running_games:
-                # Opened after the peer asked, or the peer is too old to ask.
+                # Opened after the peer asked.
                 return web.json_response(
                     {"error": f"the game is open on {self.store.device_name}"}, status=409
                 )
@@ -74,10 +100,13 @@ class SyncServer:
         logger: Optional[Callable[[str], None]] = None,
         on_peer_paired: Optional[Callable[[dict], None]] = None,
         on_remote_change: Optional[Callable[[str, str], None]] = None,
+        matcher: Optional[Matcher] = None,
     ):
         self.store = store
         self.provider = provider
         self.pairing = pairing_manager
+        #: None on the storage, which has no screen to compare numbers on.
+        self.matcher = matcher
         self.work_dir = Path(work_dir)
         self._logger = logger
         self._on_peer_paired = on_peer_paired
@@ -85,6 +114,8 @@ class SyncServer:
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         self.port: int = 0
+        #: Who is behind each pairing exchange that is half done.
+        self._pairing_devices: Dict[str, Tuple[str, str]] = {}
 
     def _log(self, message: str) -> None:
         if self._logger:
@@ -99,6 +130,10 @@ class SyncServer:
         )
         app.router.add_get(protocol.EP_INFO, self.handle_info)
         app.router.add_post(protocol.EP_PAIR, self.handle_pair)
+        app.router.add_post(protocol.EP_PAIR_CONFIRM, self.handle_pair_confirm)
+        app.router.add_post(protocol.EP_MATCH, self.handle_match)
+        app.router.add_post(protocol.EP_MATCH_REVEAL, self.handle_match)
+        app.router.add_post(protocol.EP_MATCH_ANSWER, self.handle_match)
         app.router.add_post(protocol.EP_UNPAIR, self.handle_unpair)
         app.router.add_get(protocol.EP_GAMES, self.handle_games)
         app.router.add_get(protocol.EP_RUNNING, self.handle_running)
@@ -112,15 +147,18 @@ class SyncServer:
         app = self.build_app()
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
+        # There is no unencrypted way in, so nobody can be talked into using it.
+        secure = self.store.identity.server_context
 
         # Fall back to an ephemeral port if the configured one is taken, so a
         # stale process never leaves the plugin permanently unreachable.
         try:
-            self._site = web.TCPSite(self._runner, host, port, reuse_address=True)
+            # No reuse_address: on Windows it lets two programs share one port.
+            self._site = web.TCPSite(self._runner, host, port, ssl_context=secure)
             await self._site.start()
         except OSError as exc:
             self._log(f"port {port} unavailable ({exc}); falling back to an ephemeral port")
-            self._site = web.TCPSite(self._runner, host, 0, reuse_address=True)
+            self._site = web.TCPSite(self._runner, host, 0, ssl_context=secure)
             await self._site.start()
 
         # Always read the port back from the socket rather than trusting the
@@ -149,7 +187,7 @@ class SyncServer:
 
     @web.middleware
     async def _auth_middleware(self, request: web.Request, handler):
-        if request.path in (protocol.EP_INFO, protocol.EP_PAIR):
+        if request.path in protocol.OPEN_ENDPOINTS:
             return await handler(request)
 
         header = request.headers.get(protocol.HEADER_TOKEN, "")
@@ -172,51 +210,91 @@ class SyncServer:
         return web.json_response(payload)
 
     async def handle_pair(self, request: web.Request) -> web.Response:
+        """First step: trade shares. Nothing here tells a right code from a wrong one."""
         try:
-            body = await request.json()
+            body = await _small_json(request)
         except Exception:
             return web.json_response({"error": "invalid json"}, status=400)
 
-        device_id = str(body.get("device_id") or "").strip()
-        device_name = str(body.get("device_name") or "Unknown device").strip()
-        platform_name = str(body.get("platform") or "").strip()
-        code = str(body.get("code") or "").strip()
-
-        if not device_id:
+        device_id, fingerprint = body.get("device_id"), body.get("fingerprint")
+        if not _is_device(device_id, fingerprint):
             return web.json_response({"error": "device_id is required"}, status=400)
 
-        if not self.pairing.verify(code):
-            self._log(f"pairing rejected for {device_name!r} from {request.remote}")
-            # Deliberately vague, and slowed down, to blunt code guessing.
-            await asyncio.sleep(1.0)
-            return web.json_response({"error": "invalid or expired pairing code"}, status=403)
+        begun = self.pairing.begin(
+            party_id(fingerprint, device_id),
+            party_id(self.store.identity.fingerprint, self.store.device_id),
+            _unhex(body.get("share")),
+        )
+        if begun is None:
+            return await self._refuse_pairing(request)
+        exchange, share = begun
+        self._pairing_devices = {
+            **{k: v for k, v in self._pairing_devices.items() if self.pairing.is_pending(k)},
+            exchange: (device_id, fingerprint),
+        }
+        return web.json_response({"exchange": exchange, "share": share.hex()})
 
-        token = generate_token()
+    async def _refuse_pairing(self, request: web.Request) -> web.Response:
+        self._log(f"pairing rejected for {request.remote}")
+        # Deliberately vague, and slowed down, to blunt code guessing.
+        await asyncio.sleep(1.0)
+        return web.json_response({"error": "invalid or expired pairing code"}, status=403)
+
+    async def handle_pair_confirm(self, request: web.Request) -> web.Response:
+        """Second step: the other side proves it knew the code, and so do we."""
+        try:
+            body = await _small_json(request)
+            port = int(body.get("port") or DEFAULT_PORT)
+        except Exception:
+            return web.json_response({"error": "invalid json"}, status=400)
+
+        exchange = str(body.get("exchange") or "")
+        device = self._pairing_devices.pop(exchange, None)
+        confirmed = self.pairing.confirm(exchange, _unhex(body.get("proof")))
+        if device is None or confirmed is None:
+            return await self._refuse_pairing(request)
+
+        device_id, fingerprint = device
+        token, proof = confirmed
+        device_name = str(body.get("device_name") or "Unknown device").strip()
         peer = self.store.add_peer(
             device_id=device_id,
             name=device_name,
             token=token,
-            platform_name=platform_name,
+            platform_name=str(body.get("platform") or "").strip(),
             address=request.remote or "",
-            port=int(body.get("port") or DEFAULT_PORT),
+            port=port,
             kind=str(body.get("kind") or "").strip(),
+            fingerprint=fingerprint,
         )
         self._log(f"paired with {device_name!r} ({device_id[:8]})")
         if self._on_peer_paired:
             with contextlib.suppress(Exception):
                 self._on_peer_paired(peer)
+        return web.json_response({"proof": proof.hex()})
 
-        return web.json_response(
-            {
-                "token": token,
-                "device_id": self.store.device_id,
-                "device_name": self.store.device_name,
-                "platform": self.store.platform,
-                "kind": self.store.kind,
-                "version": VERSION,
-                "protocol": PROTOCOL_VERSION,
-            }
-        )
+    async def handle_match(self, request: web.Request) -> web.Response:
+        """The three steps of pairing by accepting the same number, see ``matching``."""
+        if self.matcher is None:
+            return web.json_response(
+                {"error": "a storage is paired from the storage itself, with a code"}, status=403
+            )
+        try:
+            body = await _small_json(request)
+            exchange = str(body.get("exchange") or "")
+            if request.path == protocol.EP_MATCH:
+                if not _is_device(body.get("device_id"), body.get("fingerprint")):
+                    raise ValueError("device_id is required")
+                body["commitment"] = _unhex(body.get("commitment"))
+                return web.json_response(self.matcher.receive(body, request.remote or ""))
+            if request.path == protocol.EP_MATCH_REVEAL:
+                self.matcher.reveal(exchange, _unhex(body.get("nonce")))
+                return web.json_response({})
+            return web.json_response({"accept": self.matcher.heard(exchange, body.get("accept"))})
+        except protocol.ProtocolError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except (ValueError, TypeError):
+            return web.json_response({"error": "invalid request"}, status=400)
 
     async def handle_unpair(self, request: web.Request) -> web.Response:
         peer = request[PEER_KEY]
@@ -260,7 +338,6 @@ class SyncServer:
         payload["prefix"] = entry.prefix
         payload["prefix_source"] = entry.prefix_source
         payload["platform"] = self.store.platform
-        # Also tells the peer that this version understands rules at all.
         payload["excludes"] = list(self.provider.rules_for(game_key))
         payload["held"] = self.store.held_versions(game_key)
         # Whether to leave this game out of automatic syncs, and of any for now.
@@ -274,7 +351,6 @@ class SyncServer:
 
     @staticmethod
     def _turned_off(game_key: str) -> web.Response:
-        # A 404 so that older peers, which ignore the flag, skip the game too.
         return web.json_response(
             {
                 "error": "sync is turned off for this game on that device",

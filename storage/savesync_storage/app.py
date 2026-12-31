@@ -19,9 +19,9 @@ from savesync.client import SyncClient
 from savesync.discovery import DiscoveryService
 from savesync.pairing import PairingManager
 from savesync.paths import platform_name
-from savesync.protocol import PeerUnavailable
+from savesync.protocol import PeerUnavailable, ProtocolError
 from savesync.server import SyncServer
-from savesync.state import KIND_STORAGE, SaveBusy, Store
+from savesync.state import DEFAULT_PORT, KIND_STORAGE, SaveBusy, Store
 from savesync.syncengine import SyncEngine
 from savesync.util import slugify
 from savesync.version import VERSION
@@ -232,12 +232,46 @@ class StorageApp:
     async def _games(self, _request: web.Request) -> web.Response:
         return web.json_response({"games": await asyncio.to_thread(self._describe)})
 
-    async def _pair(self, _request: web.Request) -> web.Response:
-        session = self.pairing.start()
-        return web.json_response(
-            {"code": session.code, "seconds": session.seconds_remaining,
-             "name": self.store.device_name}
-        )
+    async def _showing_a_code(self) -> List[tuple]:
+        """Where the devices around are that are waiting for a storage."""
+
+        async def ask(address: str, port: int):
+            try:
+                _, info = await self.client.meet(address, port)
+            except (PeerUnavailable, ProtocolError):
+                return None
+            return (address, port, str(info.get("device_name"))) if info.get("pairing_open") else None
+
+        seen = self.discovery.peers() if self.discovery else []
+        found = await asyncio.gather(*(ask(device.address, device.port) for device in seen))
+        return [device for device in found if device]
+
+    async def _pair(self, request: web.Request) -> web.Response:
+        """Add the device that is showing this code."""
+        body = await request.json()
+        address = str(body.get("address") or "")
+        if address:
+            host, _, port = address.partition(":")
+            if port and not port.isdigit():
+                raise LookupError(f"{address!r} is not an address")
+            target = (host, int(port or DEFAULT_PORT))
+        else:
+            waiting = await self._showing_a_code()
+            if not waiting:
+                raise LookupError(
+                    "no device around is showing a code. Choose this storage on the device first, "
+                    "or say where it is with --address"
+                )
+            if len(waiting) > 1:
+                where = ", ".join(f"{name} ({host}:{port})" for host, port, name in waiting)
+                raise LookupError(f"several devices are showing a code, pick one with --address: {where}")
+            target = waiting[0][:2]
+        try:
+            peer = await self.client.pair(*target, str(body["code"]))
+        except (PeerUnavailable, ProtocolError) as exc:
+            raise LookupError(str(exc)) from exc
+        self.auto.peers_changed()
+        return web.json_response({"name": peer["name"]})
 
     def _find(self, wanted: str):
         """A game by its key or its name. The name has to be enough to tell."""

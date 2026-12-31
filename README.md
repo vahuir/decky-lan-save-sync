@@ -10,9 +10,6 @@ does not cover:
 It works on the Steam Deck and other Linux handhelds, on Windows and on Mac. There is no account,
 and your saves never leave your network.
 
-> This project was called **Local Saves Sync** up to version 0.6.0.
-> See [Coming from Local Saves Sync](#coming-from-local-saves-sync).
-
 ## How it works
 
 Every device you play on runs LAN Save Sync, and you pair them once. From then on:
@@ -59,7 +56,7 @@ One program on each device, and the storage only if you want it:
 Download them from the [latest release](https://github.com/vahuir/decky-lan-save-sync/releases/latest).
 `SHA256SUMS.txt` has their checksums.
 
-All your devices have to be on the same network, and all of them on version 0.6 or later: it does
+All your devices have to be on the same network, and all of them on version 0.7 or later: it does
 not sync with earlier ones.
 
 ### Steam Deck / Linux handheld
@@ -87,16 +84,22 @@ To have it always running, turn on *Start when you sign in* in its settings.
 
 ## Pair your devices
 
-1. On one device, choose **Show pairing code**. On the handheld it is *Show pairing code for
-   this device*.
-2. On the other, pick the first one from the list and enter the 6-digit code. It is valid for
-   3 minutes.
+1. Open LAN Save Sync on both devices. On one of them, choose the other in *Pair a new device*
+   (*Found on your network* on Windows and Mac).
+2. Both show a number. If it is the same one, accept it on both.
+
+If the numbers are different, decline: something else on the network is answering for your device.
+
+**A storage** is paired from the storage itself:
+
+1. On the device, choose the storage in the same list, or *Show a code for a storage*.
+2. On the computer with the storage, run the command it shows: `LANSaveSync-storage pair` and the
+   6-digit code. It is valid for 3 minutes.
 
 With more than two devices:
 
 - **Without storage**, pair each one with all the others.
-- **With storage**, pairing each one with the storage is enough. It shows its code with
-  `LANSaveSync-storage pair`.
+- **With storage**, pairing each one with the storage is enough.
 
 The first time two devices meet, a game that already has a different save on each is a
 [conflict](#conflicts): choose the one to keep.
@@ -209,7 +212,7 @@ With the storage, your devices no longer need to be on at the same time. Run it 
 stays on, with Linux, macOS, Windows or Docker. It needs no games and no Steam. It keeps the
 newest version of every save, plus the last 30, and hands the newest out as devices connect.
 
-Pair each device with it like with any other: `LANSaveSync-storage pair` shows the code.
+[Add each device](#pair-your-devices) from the storage, with the code that the device shows.
 [How to install and use it](storage/README.md).
 
 ## Safety
@@ -221,20 +224,23 @@ Pair each device with it like with any other: `LANSaveSync-storage pair` shows t
   `runtime/backups`, inside its [data folder](#where-the-data-is).
 - **Deletions are mirrored.** A file deleted on one device is deleted on the others. Turn it off
   with *Mirror deletions*.
-- **Only paired devices can read or write saves.** The code expires and allows a few attempts.
+- **Only paired devices can read or write saves.** Pairing takes your approval on
+  both devices.
+- **Everything between your devices is encrypted**, with TLS 1.3. When you pair two devices, each
+  one remembers the other's identity, and refuses to talk to anything else that claims to be it.
 - **What arrives is checked** before the save is touched. An archive that tries to write outside
   the save folder, or that contains links, is rejected.
-- **Traffic is not encrypted.** It stays on your network. Do not use this on a network you do not
-  trust, and do not open its ports to the Internet.
+- **It is made for your home network.** Others on it can still see which devices use LAN Save
+  Sync and their names. Do not open its ports to the Internet.
 
 ## Ports
 
 | Port | Open to | Used for |
 |------|---------|----------|
-| 42137/tcp | the network | Syncing, with a paired device's key |
+| 42137/tcp | the network | Syncing, encrypted and only with paired devices |
 | 42138/udp | the network | Finding other devices |
 | 42139/tcp | this computer only | The interface of the PC and Mac app |
-| 42140/tcp | the network | Syncing with the storage |
+| 42140/tcp | the network | The same, on the storage |
 
 ## If something does not work
 
@@ -250,27 +256,12 @@ Pair each device with it like with any other: `LANSaveSync-storage pair` shows t
 | Device | Folder |
 |--------|--------|
 | Handheld | `~/homebrew/settings/LAN Save Sync` and `~/homebrew/data/LAN Save Sync` |
-| Windows | `%LOCALAPPDATA%\LocalSavesSync` |
-| Mac | `~/Library/Application Support/LocalSavesSync` |
+| Windows | `%LOCALAPPDATA%\LANSaveSync` |
+| Mac | `~/Library/Application Support/LANSaveSync` |
 | Storage | `~/LANSaveSync-storage`, unless you chose another |
 
-`state.json` holds the keys of the paired devices, so do not share it.
-
-## Coming from Local Saves Sync
-
-Only the name changed, to make clear that saves travel between devices on your network. All of
-them can keep talking to each other, whatever name they have.
-
-**On the handheld**, Decky takes the new name for another plugin. Uninstall *Local Saves Sync*
-and install *LAN Save Sync*, in any order. The new one waits until the old one is gone, and then
-takes over its paired devices, history and backups.
-
-**On Windows and Mac**, quit `SaveSync` from its icon, open the new program and delete the old one.
-Paired devices and history are kept, and if it started on its own, the new one will too.
-
-**The receiver** is now called *storage*. Stop it, replace `savesync-receiver` with
-`LANSaveSync-storage`, and put the new name wherever you start it from. It keeps using its
-`SaveSyncReceiver` folder if you have one.
+`state.json` holds the keys of the paired devices, and `device.pem` what proves that this device is
+itself, so do not share them. A device that loses `device.pem` has to be paired again.
 
 ## Development
 

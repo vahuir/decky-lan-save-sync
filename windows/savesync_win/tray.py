@@ -58,10 +58,11 @@ class Tray:
             pystray.MenuItem("Quit", self._quit),
         )
         try:
-            self._icon = pystray.Icon("LocalSavesSync", make_image(), "LAN Save Sync", menu)
+            self._icon = pystray.Icon("LANSaveSync", make_image(), "LAN Save Sync", menu)
         except Exception as exc:
             LOG.warning("could not create the tray icon: %s", exc)
             return False
+        self.app.notify = self._notify
         return True
 
     def start(self) -> bool:
@@ -107,6 +108,12 @@ class Tray:
                     self._icon.stop()
             except Exception:
                 pass
+
+    def _notify(self, text: str) -> None:
+        try:
+            self._icon.notify(text, "LAN Save Sync")
+        except Exception as exc:  # Not every system can. The interface asks as well.
+            LOG.info("could not show a notification: %s", exc)
 
     # -- menu actions ------------------------------------------------------
 

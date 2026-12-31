@@ -6,8 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-#: From the first name of the project. Kept: changing it would lose the pairings.
-APP_NAME = "LocalSavesSync"
+APP_NAME = "LANSaveSync"
 
 
 def data_dir() -> Path:

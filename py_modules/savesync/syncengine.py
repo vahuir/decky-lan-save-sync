@@ -188,8 +188,6 @@ class SyncEngine:
         payload["remote_platform"] = remote_meta.get("platform", "")
         payload["rules"] = list(rules)
         payload["peer_rules"] = list(peer_rules)
-        payload["peer_supports_rules"] = "excludes" in remote_meta
-        # Older versions send neither, and nothing speaks against them.
         payload["peer_auto_sync"] = remote_meta.get("auto_sync") is not False
         payload["peer_running"] = bool(remote_meta.get("running"))
         payload["peer_id"] = peer["device_id"]
@@ -246,7 +244,7 @@ class SyncEngine:
             if not peer.get("address"):
                 return False
             try:
-                await self.client.probe(peer["address"], int(peer.get("port") or 0))
+                await self.client.probe(peer)
             except PeerUnavailable:
                 return False
             except ProtocolError as exc:
@@ -479,18 +477,6 @@ class SyncEngine:
                 action = protocol.DIRECTION_DOWNLOAD
 
             peer_rules = tuple(status.get("peer_rules") or ())
-            if (
-                action == protocol.DIRECTION_UPLOAD
-                and status.get("rules")
-                and not status.get("peer_supports_rules")
-            ):
-                # An older version would take the files we leave out for deleted
-                # ones, and delete its own copies.
-                raise ProtocolError(
-                    f"Update LAN Save Sync on {peer.get('name') or 'the other device'}: "
-                    "its version cannot leave files out of a sync."
-                )
-
             self._log(f"{game_key}: {action} to/from {peer.get('name')}")
             uploading = action == protocol.DIRECTION_UPLOAD
             transfer = self.client.upload if uploading else self.client.download

@@ -19,6 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set
 
+from .tls import Identity, is_fingerprint
+
 DEFAULT_PORT = 42137
 
 # How many past versions of each save are remembered, by digest.
@@ -71,6 +73,7 @@ class Store:
         self.running_games: Set[str] = set()
         #: Saves being transferred: how many readers, or -1 while written.
         self._transfers: Dict[str, int] = {}
+        self._identity: Optional[Identity] = None
         self.load()
 
     # -- persistence -------------------------------------------------------
@@ -96,6 +99,13 @@ class Store:
             settings = dict(DEFAULT_SETTINGS)
             settings.update(data.get("settings") or {})
             data["settings"] = settings
+
+            # Without its certificate there is no telling who a device is.
+            data["peers"] = {
+                device_id: peer
+                for device_id, peer in data["peers"].items()
+                if is_fingerprint(peer.get("fingerprint"))
+            }
 
             self._data = data
             self.save()
@@ -129,6 +139,14 @@ class Store:
     @property
     def device_id(self) -> str:
         return self._data["device_id"]
+
+    @property
+    def identity(self) -> Identity:
+        """The certificate that proves to the paired devices that this is it."""
+        with self._lock:
+            if self._identity is None:
+                self._identity = Identity(self.path.with_name("device.pem"))
+            return self._identity
 
     @property
     def device_name(self) -> str:
@@ -178,12 +196,14 @@ class Store:
         address: str = "",
         port: int = DEFAULT_PORT,
         kind: str = "",
+        fingerprint: str = "",
     ) -> Dict[str, Any]:
         with self._lock:
             peer = {
                 "device_id": device_id,
                 "name": name,
                 "token": token,
+                "fingerprint": fingerprint,
                 "platform": platform_name,
                 "kind": kind,
                 "address": address,
@@ -340,19 +360,6 @@ class Store:
                 self._data["links"].pop(game, None)
             self.save()
 
-    def adopt(self, game_key: str, name: str) -> bool:
-        """Take over the choices stored under a game's name, before version 0.6.
-
-        The sync history stays behind until ``adopt_history``: only one of the
-        games with that name is the one it belongs to.
-        """
-        with self._lock:
-            old = self._data["games"].get(name)
-            if old is None or game_key in self._data["games"]:
-                return False
-            self.copy_choices(old, game_key)
-            return True
-
     def forget_history(self, game_key: str) -> None:
         with self._lock:
             self._forget(self.game(game_key))
@@ -374,13 +381,6 @@ class Store:
             for field in ("manual_path", "enabled", "auto_sync", "excludes"):
                 if field in source:
                     game[field] = source[field]
-            self.save()
-
-    def adopt_history(self, game_key: str, name: str) -> None:
-        with self._lock:
-            old, game = self.game(name), self.game(game_key)
-            for field, empty in (("last_sync", {}), ("held", [])):
-                game[field], old[field] = old[field], empty
             self.save()
 
     def set_game_enabled(self, game_key: str, enabled: bool) -> None:

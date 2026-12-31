@@ -5,38 +5,29 @@ import { cancelPairing, getStatus } from "../api";
 interface Props {
   code: string;
   seconds: number;
-  port: number;
+  /** The devices paired before, to notice the new one. */
+  paired: string[];
   closeModal?: () => void;
 }
 
-/** Shows the code the other device has to enter. */
-export function PairingModal({ code, seconds, port, closeModal }: Props) {
+/** Shows the code to add this device with on a storage. */
+export function PairingModal({ code, seconds, paired, closeModal }: Props) {
   const [remaining, setRemaining] = useState(seconds);
-  const [address, setAddress] = useState("");
 
   useEffect(() => {
-    getStatus()
-      .then((status) => {
-        if (!status.ok) return;
-        const self = status.discovered.find((d) => d.device_id === status.device_id);
-        setAddress(self?.address ?? "");
-      })
-      .catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setRemaining((value) => {
-        if (value <= 1) {
-          clearInterval(timer);
-          closeModal?.();
-          return 0;
-        }
-        return value - 1;
-      });
+    const end = Date.now() + seconds * 1000;
+    const timer = setInterval(async () => {
+      const left = Math.max(0, Math.round((end - Date.now()) / 1000));
+      setRemaining(left);
+      const status = await getStatus().catch(() => null);
+      const done = status?.ok && status.peers.some((peer) => !paired.includes(peer.device_id));
+      if (done || left === 0) {
+        clearInterval(timer);
+        closeModal?.();
+      }
     }, 1000);
     return () => clearInterval(timer);
-  }, [closeModal]);
+  }, []);
 
   return (
     <ModalRoot
@@ -47,16 +38,15 @@ export function PairingModal({ code, seconds, port, closeModal }: Props) {
     >
       <div style={{ textAlign: "center", padding: "8px 0" }}>
         <div style={{ fontSize: "1.1em", fontWeight: "bold", marginBottom: "6px" }}>
-          Pair another device
+          Pair with a storage
         </div>
         <div style={{ opacity: 0.75, marginBottom: "18px" }}>
-          Open LAN Save Sync on the other device, choose this one, and enter this code.
+          On the computer with the storage, run this command:
         </div>
         <div
           style={{
-            fontSize: "2.6em",
+            fontSize: "1.6em",
             fontWeight: "bold",
-            letterSpacing: "0.35em",
             fontFamily: "monospace",
             padding: "14px",
             background: "rgba(255,255,255,0.07)",
@@ -64,12 +54,9 @@ export function PairingModal({ code, seconds, port, closeModal }: Props) {
             marginBottom: "14px",
           }}
         >
-          {code}
+          LANSaveSync-storage pair {code}
         </div>
-        <div style={{ opacity: 0.6, fontSize: "0.85em" }}>
-          Expires in {remaining}s
-          {address ? ` · this device is ${address}:${port}` : ""}
-        </div>
+        <div style={{ opacity: 0.6, fontSize: "0.85em" }}>Expires in {remaining}s</div>
       </div>
     </ModalRoot>
   );

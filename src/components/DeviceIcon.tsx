@@ -13,8 +13,7 @@ function Handheld() {
 
 export function DeviceIcon({ platform, kind }: { platform: string; kind?: string }) {
   if (kind === "storage") return <FaHardDrive />;
-  // Older versions do not say what they are, but only the plugin runs on Linux.
-  if (kind === "handheld" || (!kind && platform === "linux")) return <Handheld />;
+  if (kind === "handheld") return <Handheld />;
   if (platform === "windows") return <FaWindows />;
   if (platform === "mac") return <FaApple />;
   return <FaDesktop />;

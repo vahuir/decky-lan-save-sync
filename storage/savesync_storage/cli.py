@@ -1,7 +1,7 @@
 """Commands of the storage.
 
     run                       start it (the default)
-    pair                      show a code to pair a device
+    pair CODE                 add the device that is showing this code
     status                    devices, and where the saves are
     games                     what it is keeping
     versions GAME             older versions of a game
@@ -31,17 +31,10 @@ from savesync.version import VERSION
 
 from .app import CONTROL_FILE, StorageApp
 
-# From when it was called receiver, up to 0.6.0.
-OLD_VARIABLE = "SAVESYNC_RECEIVER_DATA"
-OLD_FOLDER = "SaveSyncReceiver"
-
 
 def default_data() -> Path:
-    chosen = os.environ.get("SAVESYNC_STORAGE_DATA") or os.environ.get(OLD_VARIABLE)
-    if chosen:
-        return Path(chosen)
-    folder, old = Path.home() / "LANSaveSync-storage", Path.home() / OLD_FOLDER
-    return old if old.is_dir() and not folder.exists() else folder
+    chosen = os.environ.get("SAVESYNC_STORAGE_DATA")
+    return Path(chosen) if chosen else Path.home() / "LANSaveSync-storage"
 
 
 class CommandError(Exception):
@@ -103,9 +96,8 @@ def run(args) -> None:
 
 
 def pair(args) -> None:
-    answer = ask(args.data, "/pair", {})
-    print(f"Code: {answer['code']}   (valid for {answer['seconds']} seconds)")
-    print(f"On the other device, choose \"{answer['name']}\" and enter it.")
+    code = "".join(args.code.split())
+    print(f"Paired with {ask(args.data, '/pair', {'code': code, 'address': args.address})['name']}.")
 
 
 def status(args) -> None:
@@ -116,7 +108,7 @@ def status(args) -> None:
         seen = "online" if device["online"] else f"last seen {when(device['last_seen'])}"
         print(f"  {device['name']}: {seen}")
     if not answer["devices"]:
-        print("No paired devices yet: use the pair command.")
+        print("No paired devices yet. Choose this storage on a device, and use the pair command.")
 
 
 def games(args) -> None:
@@ -170,7 +162,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     sub = command(run, "start the storage (the default)")
     sub.add_argument("--name", default="", help="name shown on the other devices")
     sub.add_argument("--port", type=int, default=0, help="TCP port for syncing")
-    command(pair, "show a code to pair a device")
+    sub = command(pair, "add the device that is showing a code")
+    sub.add_argument("code", help="as shown on the device")
+    sub.add_argument("--address", default="", help="where it is, if it is not found: IP or IP:PORT")
     command(status, "show the devices and where the saves are")
     command(games, "list the games it is keeping")
     command(versions, "list the older versions of a game").add_argument("game")

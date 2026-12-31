@@ -153,7 +153,7 @@
     <h2>Paired devices</h2>
     <div class="card" id="peers"></div>
     <div class="actions">
-      <button id="btn-show-code">Show pairing code</button>
+      <button id="btn-show-code">Show a code for a storage</button>
       <button id="btn-refresh-peers">Search network</button>
     </div>
   </section>
@@ -289,8 +289,7 @@ const DEVICE_ICONS = {
 
 function deviceType(d) {
   if (d.kind === "storage") return ["storage", "Storage"];
-  // Older versions do not say what they are, but only the plugin runs on Linux.
-  if (d.kind === "handheld" || (!d.kind && d.platform === "linux")) return ["handheld", "Handheld"];
+  if (d.kind === "handheld") return ["handheld", "Handheld"];
   return { windows: ["windows", "Windows"], mac: ["mac", "Mac"] }[d.platform]
     || ["computer", d.platform || "Computer"];
 }
@@ -307,7 +306,7 @@ function renderPeers() {
   const box = $("peers");
   if (!s.peers.length) {
     box.innerHTML = `<div class="empty">No paired devices yet. Open LAN Save Sync
-      on your Steam Deck, tap "Show pairing code for this device", then pair it below.</div>`;
+      on your other devices, and choose them below.</div>`;
     return;
   }
   box.innerHTML = s.peers.map((peer) => {
@@ -521,46 +520,70 @@ function showDialog(html) {
 async function showPairingCode() {
   const res = await api.post("/api/pairing-code");
   const dlg = showDialog(`
-    <h3>Pair a handheld</h3>
-    <div class="sub">On your Steam Deck, open LAN Save Sync, choose this PC under
-      "Pair a new device", and enter this code.</div>
-    <div class="code">${res.pairing.code}</div>
+    <h3>Pair with a storage</h3>
+    <div class="sub">On the computer with the storage, run this command:</div>
+    <div class="code" style="font-size:20px; letter-spacing:0; user-select:all">LANSaveSync-storage pair ${res.pairing.code}</div>
     <div class="sub" id="countdown">Expires in ${res.pairing.seconds_remaining}s</div>
     <div class="actions"><button id="dlg-close">Close</button></div>`);
+  const known = new Set(STATE.status.peers.map((p) => p.device_id));
   let left = res.pairing.seconds_remaining;
-  const timer = setInterval(() => {
+  const timer = setInterval(async () => {
     left -= 1;
     const el = $("countdown");
-    if (el) el.textContent = `Expires in ${Math.max(0, left)}s`;
-    if (left <= 0) { clearInterval(timer); dlg.close(); }
+    if (!el) return clearInterval(timer);
+    el.textContent = `Expires in ${Math.max(0, left)}s`;
+    const added = STATE.status.peers.find((p) => !known.has(p.device_id));
+    if (added) toast(`Paired with ${added.name}.`);
+    if (added || left <= 0) { clearInterval(timer); dlg.close(); }
+    else if (left % 2) await loadStatus();
   }, 1000);
   $("dlg-close").onclick = () => { clearInterval(timer); dlg.close(); };
 }
 
-function promptPair(device) {
-  const dlg = showDialog(`
-    <h3>Pair with ${escapeHtml(device.device_name)}</h3>
-    <div class="sub">Enter the 6-digit code shown in LAN Save Sync on that device.</div>
-    <div style="margin:16px 0"><input type="text" id="pair-code" maxlength="6"
-      inputmode="numeric" placeholder="000000" style="text-align:center;
-      font-size:28px; letter-spacing:.3em; font-family:Consolas,monospace"></div>
-    <div class="actions">
-      <button class="primary" id="pair-go">Pair</button>
-      <button id="pair-cancel">Cancel</button>
-    </div>`);
-  const input = $("pair-code");
-  input.focus();
-  input.oninput = () => { input.value = input.value.replace(/\D/g, "").slice(0, 6); };
-  $("pair-cancel").onclick = () => dlg.close();
-  $("pair-go").onclick = async () => {
-    const res = await api.post("/api/pair", {
-      address: device.address, port: device.port, code: input.value,
-    });
+async function pairWith(device) {
+  if (device.kind === "storage") return showPairingCode();
+  const res = await api.post("/api/pair", { address: device.address, port: device.port });
+  if (res.ok) await checkMatch(); else toast(res.error);
+}
+
+/** Pairing, started from either side: the number both devices show, to accept it. */
+let matchShown = null;
+async function checkMatch() {
+  const { match } = await api.get("/api/match");
+  const dlg = $("dlg");
+  const key = match && `${match.id} ${match.accepted_here}`;
+  if (match?.state === "waiting") {
+    const ours = dlg.open && $("match-box");
+    if (dlg.open && !ours) return;  // Another dialog is in use. This one waits for it.
+    if (matchShown === key && (ours || match.accepted_here)) return;
     dlg.close();
-    toast(res.ok ? `Paired with ${device.device_name}.` : res.error);
+    showDialog(`
+      <h3 id="match-box">Pair with ${escapeHtml(match.device_name)}</h3>
+      <div class="code">${match.number.slice(0, 3)} ${match.number.slice(3)}</div>
+      <div class="sub">${match.accepted_here
+        ? `Now open LAN Save Sync on ${escapeHtml(match.device_name)} and accept it there.`
+        : `Accept only if ${escapeHtml(match.device_name)} is yours and shows this same number.`}</div>
+      <div class="actions">${match.accepted_here ? "" : `
+        <button class="primary" id="match-yes">It is the same: accept</button>
+        <button id="match-no">Decline</button>`}</div>`);
+    matchShown = key;
+    const answer = (accept) => async () => {
+      const res = await api.post("/api/match", { accept });
+      if (!res.ok) toast(res.error);
+      await checkMatch();
+    };
+    if (!match.accepted_here) {
+      $("match-yes").onclick = answer(true);
+      $("match-no").onclick = answer(false);
+    }
+  } else if (matchShown) {
+    matchShown = null;
+    if ($("match-box")) { dlg.close(); dlg.innerHTML = ""; }
+    toast(match?.state === "accepted" ? `Paired with ${match.device_name}.`
+      : `Not paired${match ? `: ${match.state}` : ""}.`);
     await loadStatus();
     await loadSyncStatus();
-  };
+  }
 }
 
 /** Ask which version wins, showing the one on every device. */
@@ -832,7 +855,7 @@ document.addEventListener("click", async (event) => {
   }
   if (target.dataset.pair) {
     const device = STATE.status.discovered.find((d) => d.device_id === target.dataset.pair);
-    if (device) promptPair(device);
+    if (device) await pairWith(device);
     return;
   }
   if (target.dataset.link) {
@@ -907,6 +930,7 @@ document.addEventListener("click", (event) => {
   await loadGames(false);
   await loadStatus();  // Also compares, as no device was known to be online.
   setInterval(loadStatus, 5000);
+  setInterval(checkMatch, 1500);
 })();
 </script>
 </body>

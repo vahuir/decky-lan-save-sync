@@ -5,12 +5,11 @@ import {
   PanelSection,
   PanelSectionRow,
   showModal,
-  TextField,
 } from "@decky/ui";
 import { useState } from "react";
-import { pairWith, refreshPeers, startPairing, unpair } from "../api";
+import { answerPairing, refreshPeers, requestPairing, startPairing, unpair } from "../api";
 import { relativeTime } from "../format";
-import type { DiscoveredPeer, Peer, Status } from "../types";
+import type { DiscoveredPeer, Match, Peer, Status } from "../types";
 import { DeviceIcon, deviceType } from "./DeviceIcon";
 import { PairingModal } from "./PairingModal";
 
@@ -20,45 +19,46 @@ interface Props {
   toast: (title: string, body: string) => void;
 }
 
-/** Enter the code shown on the *other* device. */
-function EnterCodeModal({
-  peer,
-  onDone,
-  closeModal,
-}: {
-  peer: DiscoveredPeer;
-  onDone: (ok: boolean, message: string) => void;
-  closeModal?: () => void;
-}) {
-  const [code, setCode] = useState("");
+/** The number both devices show. Different ones mean that someone is in between. */
+function MatchRequest({ match, onChanged, toast }: { match: Match } & Omit<Props, "status">) {
   const [busy, setBusy] = useState(false);
-
-  const submit = async () => {
+  const answer = async (accept: boolean) => {
     setBusy(true);
-    const res = await pairWith(peer.address, peer.port, code.trim());
+    const res = await answerPairing(accept);
     setBusy(false);
-    onDone(res.ok, res.ok ? `Paired with ${peer.device_name}.` : res.error);
-    closeModal?.();
+    if (!res.ok) toast("Pairing failed", res.error);
+    onChanged();
   };
 
   return (
-    <ConfirmModal
-      strTitle={`Pair with ${peer.device_name}`}
-      strOKButtonText={busy ? "Pairing…" : "Pair"}
-      bOKDisabled={busy || code.trim().length !== 6}
-      onOK={submit}
-      closeModal={closeModal}
-    >
-      <div style={{ marginBottom: "10px", opacity: 0.8 }}>
-        Enter the 6-digit code shown in LAN Save Sync on {peer.device_name}.
-      </div>
-      <TextField
-        value={code}
-        onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-        label="Pairing code"
-        mustBeNumeric
-      />
-    </ConfirmModal>
+    <PanelSection title={`Pair with ${match.device_name}`}>
+      <PanelSectionRow>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ fontSize: "2em", fontWeight: "bold", letterSpacing: "0.1em" }}>
+            {`${match.number.slice(0, 3)} ${match.number.slice(3)}`}
+          </div>
+          <div style={{ fontSize: "0.8em", opacity: 0.8 }}>
+            {match.accepted_here
+              ? `Now accept it on ${match.device_name}.`
+              : `Accept only if ${match.device_name} is yours and shows this same number.`}
+          </div>
+        </div>
+      </PanelSectionRow>
+      {!match.accepted_here && (
+        <>
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={() => void answer(true)}>
+              It is the same: accept
+            </ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={busy} onClick={() => void answer(false)}>
+              Decline
+            </ButtonItem>
+          </PanelSectionRow>
+        </>
+      )}
+    </PanelSection>
   );
 }
 
@@ -82,9 +82,16 @@ export function DeviceSection({
       <PairingModal
         code={session.code}
         seconds={session.seconds_remaining}
-        port={res.port}
+        paired={status.peers.map((peer) => peer.device_id)}
       />,
     );
+    onChanged();
+  };
+
+  const pair = async (device: DiscoveredPeer) => {
+    if (device.kind === "storage") return showCode();
+    const res = await requestPairing(device.address, device.port);
+    if (!res.ok) toast("Pairing failed", res.error);
     onChanged();
   };
 
@@ -105,6 +112,10 @@ export function DeviceSection({
 
   return (
     <>
+      {status.match?.state === "waiting" && (
+        <MatchRequest match={status.match} onChanged={onChanged} toast={toast} />
+      )}
+
       <PanelSection title="Devices">
         {paired.length === 0 && (
           <PanelSectionRow>
@@ -155,17 +166,7 @@ export function DeviceSection({
               layout="below"
               icon={<DeviceIcon platform={device.platform} kind={device.kind} />}
               description={`${device.address}:${device.port} · ${deviceType(device.platform, device.kind)}`}
-              onClick={() =>
-                showModal(
-                  <EnterCodeModal
-                    peer={device}
-                    onDone={(ok, message) => {
-                      toast(ok ? "Paired" : "Pairing failed", message);
-                      onChanged();
-                    }}
-                  />,
-                )
-              }
+              onClick={() => void pair(device)}
             >
               {device.device_name}
             </ButtonItem>
@@ -174,7 +175,7 @@ export function DeviceSection({
 
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={showCode}>
-            Show pairing code for this device
+            Show a code for a storage
           </ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>

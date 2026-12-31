@@ -373,20 +373,6 @@ class ProviderTests(SteamTree):
 
     # -- ids -----------------------------------------------------------------
 
-    def test_what_was_stored_by_name_is_kept(self):
-        self.make_save(self.steamapps / "compatdata" / "10")
-        self.store.set_game_auto_sync("cloudless", False)
-        self.store.set_game_rules("cloudless", ["*.ini"])
-        self.store.record_sync("cloudless", "pc", "digest", "upload")
-        self.assertFalse(self.provider.get(GAME).auto_sync)
-        self.assertEqual(self.provider.rules_for(GAME), ("*.ini",))
-        self.assertEqual(self.store.last_sync_digest(GAME, "pc"), "digest")
-        self.assertEqual(self.store.held_versions(GAME), ["digest"])
-        self.assertFalse(self.store.history_forgotten(GAME, "pc"))
-        # Only once: the old record must not come back over newer choices.
-        self.store.set_game_auto_sync(GAME, True)
-        self.assertTrue(self.provider.get(GAME, refresh=True).auto_sync)
-
     def test_shortcut_and_steam_install_of_one_game(self):
         save = self.make_save(self.steamapps / "compatdata" / "10")
         shortcut = Shortcut(

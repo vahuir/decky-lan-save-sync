@@ -19,7 +19,7 @@ for folder in ("storage", "py_modules", "tests"):
 
 from savesync.state import Store  # noqa: E402
 from savesync.discovery import DiscoveredPeer  # noqa: E402
-from savesync.protocol import EP_INFO  # noqa: E402
+from savesync.protocol import EP_INFO, ProtocolError  # noqa: E402
 from savesync_storage import app as storage_app  # noqa: E402
 from savesync_storage import cli  # noqa: E402
 from savesync_storage.app import StorageApp  # noqa: E402
@@ -50,8 +50,9 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         for device in self.devices:
             await device.start()
             self.addAsyncCleanup(device.stop)
-            code = self.hub.pairing.start().code
-            await device.client.pair("127.0.0.1", self.hub.server.port, code)
+            code = device.pairing.start().code
+            await self.hub.client.pair("127.0.0.1", device.port, code)
+            device.store.touch_peer(self.hub.store.device_id, port=self.hub.server.port)
             self.assertEqual(
                 device.store.peers[self.hub.store.device_id]["kind"], "storage"
             )
@@ -168,16 +169,16 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_key_cannot_leave_the_folder(self):
         peer = self.deck.store.get_peer(self.hub.store.device_id)
         headers = {"Authorization": f"Bearer {peer['token']}"}
-        base = f"http://127.0.0.1:{self.hub.server.port}/api/v1/games/"
+        base = f"https://127.0.0.1:{self.hub.server.port}/api/v1/games/"
         before = {p for p in self.data.parent.rglob("*")}
         async with aiohttp.ClientSession(headers=headers) as session:
             for key in ("..%2F..%2Fx", "111.shortcut-..%2F..%2Fx", "111.steam-10%2F..", "balatro",
                         "111.steam-10%5C..", "C:%5Cx"):
                 url = URL(f"{base}{key}/archive", encoded=True)
                 with self.subTest(key):
-                    async with session.post(url, data=b"x") as response:
+                    async with session.post(url, data=b"x", ssl=False) as response:
                         self.assertEqual(response.status, 404)
-                    async with session.get(url) as response:
+                    async with session.get(url, ssl=False) as response:
                         self.assertEqual(response.status, 404)
         self.assertEqual({p for p in self.data.parent.rglob("*")}, before)
 
@@ -186,7 +187,9 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         async with aiohttp.ClientSession() as session:
             async with session.post(f"http://127.0.0.1:{port}/pair", json={}) as response:
                 self.assertEqual(response.status, 401)
-            async with session.get(f"http://127.0.0.1:{self.hub.server.port}{EP_INFO}") as response:
+            async with session.get(
+                f"https://127.0.0.1:{self.hub.server.port}{EP_INFO}", ssl=False
+            ) as response:
                 self.assertEqual(response.status, 200)
 
     # -- commands ---------------------------------------------------------------
@@ -222,12 +225,65 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(code, 1)
         self.assertIn(LUIS, text)
         self.assertIn("deck", (await self.command("status"))[1])
-        _, text = await self.command("pair")
-        self.assertIn(self.hub.pairing.session.code, text)
         self.assertEqual((await self.command("restore", ANA, "../state"))[0], 1)
         self.assertEqual((await self.command("forget", "deck"))[0], 0)
         self.assertEqual({p["name"] for p in self.hub.store.peers.values()}, {"pc"})
         self.assertEqual((await self.command("run"))[0], 1)
+
+    def announce(self, *devices):
+        """What the network discovery would have found."""
+        self.hub.discovery = mock.Mock(stop=mock.AsyncMock())
+        self.hub.discovery.get.return_value = None
+        self.hub.discovery.peers.return_value = [
+            DiscoveredPeer(d.store.device_id, d.store.device_name, "linux", "127.0.0.1", d.port)
+            for d in devices
+        ]
+
+    async def test_a_device_is_added_with_the_code_it_shows(self):
+        for device in self.devices:
+            self.hub.store.remove_peer(device.store.device_id)
+            device.store.remove_peer(self.hub.store.device_id)
+        self.announce(*self.devices)
+        code, text = await self.command("pair", "123456")
+        self.assertEqual(code, 1)
+        self.assertIn("no device around is showing a code", text)
+
+        shown = self.deck.pairing.start().code
+        wrong = "000000" if shown != "000000" else "111111"
+        self.assertEqual((await self.command("pair", wrong))[0], 1)
+        self.assertEqual((self.hub.store.peers, self.deck.store.peers), ({}, {}))
+        code, text = await self.command("pair", shown)
+        self.assertEqual((code, text.strip()), (0, "Paired with deck."))
+        self.assertEqual([p["name"] for p in self.hub.store.peers.values()], ["deck"])
+        self.assertEqual([p["kind"] for p in self.deck.store.peers.values()], ["storage"])
+
+    async def test_several_devices_showing_a_code(self):
+        self.announce(*self.devices)
+        self.deck.pairing.start()
+        shown = self.pc.pairing.start().code
+        code, text = await self.command("pair", shown)
+        self.assertEqual(code, 1)
+        self.assertIn(f"pc (127.0.0.1:{self.pc.port})", text)
+        code, _ = await self.command("pair", shown, "--address", f"127.0.0.1:{self.pc.port}")
+        self.assertEqual(code, 0)
+        self.assertEqual((await self.command("pair", "1", "--address", "x:y"))[0], 1)
+
+    async def test_nobody_gets_in_from_the_other_side(self):
+        """The storage has no screen, so whoever runs it has to add each device."""
+        stranger = Device(self.data.parent / "stranger", "stranger", "linux", {})
+        await stranger.start()
+        self.addAsyncCleanup(stranger.stop)
+        port, before = self.hub.server.port, set(self.hub.store.peers)
+        with self.assertRaisesRegex(ProtocolError, "from the storage itself"):
+            await stranger.matcher.start("127.0.0.1", port)
+        with self.assertRaises(ProtocolError):
+            await stranger.client.pair("127.0.0.1", port, "123456")
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"https://127.0.0.1:{port}/api/v1/match", json={}, ssl=False
+            ) as response:
+                self.assertEqual(response.status, 403)
+        self.assertEqual(set(self.hub.store.peers), before)
 
     async def test_commands_say_when_nothing_is_running(self):
         await self.hub.stop()
@@ -263,7 +319,7 @@ class KindTests(unittest.TestCase):
     def test_a_paired_device_is_kept_as_it_describes_itself(self):
         with tempfile.TemporaryDirectory() as folder:
             store = Store(Path(folder) / "state.json", "windows")
-            store.add_peer("hub", "Mac receiver", "token", "mac")
+            store.add_peer("hub", "Mac hub", "token", "mac", fingerprint="ab" * 32)
             seen = DiscoveredPeer("hub", "Mac storage", "mac", "10.0.0.2", 1, kind="storage")
             store.meet_peer(seen)
             peer = Store(Path(folder) / "state.json", "windows").peers["hub"]
@@ -274,19 +330,12 @@ class KindTests(unittest.TestCase):
 
 
 class FolderTests(unittest.TestCase):
-    def test_finds_the_folder_from_when_it_was_called_receiver(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ"), \
-                mock.patch.object(Path, "home", lambda: Path(tmp)):
-            for name in ("SAVESYNC_STORAGE_DATA", cli.OLD_VARIABLE):
-                cli.os.environ.pop(name, None)
-            new, old = Path(tmp) / "LANSaveSync-storage", Path(tmp) / cli.OLD_FOLDER
-            self.assertEqual(cli.default_data(), new)
-            old.mkdir()
-            self.assertEqual(cli.default_data(), old)
-            new.mkdir()
-            self.assertEqual(cli.default_data(), new)
-            cli.os.environ[cli.OLD_VARIABLE] = str(old)
-            self.assertEqual(cli.default_data(), old)
+    def test_default_folder(self):
+        with mock.patch.dict("os.environ"):
+            cli.os.environ.pop("SAVESYNC_STORAGE_DATA", None)
+            self.assertEqual(cli.default_data(), Path.home() / "LANSaveSync-storage")
+            cli.os.environ["SAVESYNC_STORAGE_DATA"] = "/data"
+            self.assertEqual(cli.default_data(), Path("/data"))
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ from typing import Optional
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 #: Where the Task Manager notes the startup apps that were turned off in it.
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-VALUE = "LocalSavesSync"
+VALUE = "LANSaveSync"
 #: Why it cannot be turned on, when command() is empty.
 UNAVAILABLE = "Only available in LANSaveSync.exe."
 

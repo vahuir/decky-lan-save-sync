@@ -1,6 +1,6 @@
 {
   "name": "decky-lan-save-sync",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "Sync saves of non-Steam games and Steam games without Steam Cloud between a SteamOS/Linux handheld and your Windows PCs and Macs over the local network.",
   "type": "module",
   "scripts": {
